@@ -1,0 +1,42 @@
+diff --git a/options/options.h b/options/options.h
+index 85f0f3a..cba0812 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -349,7 +349,8 @@ typedef struct MPOpts {
+     double playback_pitch;
+     bool pitch_correction;
+     struct m_obj_settings *vf_settings;
+     struct m_obj_settings *af_settings;
++    bool dv_base_layer_only;
+     struct filter_opts *filter_opts;
+     struct dec_wrapper_opts *dec_wrapper;
+     char **sub_name;
+diff --git a/options/options.c b/options/options.c
+index 4b29f44..cdd2231 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -708,6 +708,7 @@ const m_option_t mp_opts[] = {
+ 
+     {"af", OPT_SETTINGSLIST(af_settings, &af_obj_list)},
+     {"vf", OPT_SETTINGSLIST(vf_settings, &vf_obj_list)},
++    {"dv-base-layer-only", OPT_BOOL(dv_base_layer_only)},
+ 
+     {"", OPT_SUBSTRUCT(filter_opts, filter_conf)},
+ 
+diff --git a/player/loadfile.c b/player/loadfile.c
+index 5595d4c..6de9fa1 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -1645,8 +1645,10 @@ void update_vo_chain_el_pair(struct MPContext *mpctx)
+         return;
+     struct track *track = mpctx->current_track[0][STREAM_VIDEO];
+     struct sh_stream *bl = track ? track->stream : NULL;
+-    struct sh_stream *el = bl ? sh_stream_dependent_sibling(bl) : NULL;
+-    bool el_required = bl && bl->codec && bl->codec->dv_el_present;
++    bool base_layer_only = mpctx->opts->dv_base_layer_only;
++    struct sh_stream *el = bl && !base_layer_only
++        ? sh_stream_dependent_sibling(bl) : NULL;
++    bool el_required = bl && !base_layer_only && bl->codec && bl->codec->dv_el_present;
+     mp_output_chain_set_el_stream(mpctx->vo_chain->filter, el, el_required);
+ }
+ 

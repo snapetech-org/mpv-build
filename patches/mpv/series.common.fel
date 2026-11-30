@@ -1,5 +1,6 @@
 # FEL support is bundled; runtime Settings select reconstruction.
 0900-fel-common-integration.patch
+0910-dv-base-layer-only-option.patch
 0902-fel-ordered-audio-tap.patch
 
 0903-lcevc-hardware-base-fallback.patch
