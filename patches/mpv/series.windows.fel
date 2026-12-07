@@ -21,6 +21,7 @@
 0177-desktop-pme-display-sync-feedback.patch
 0178-desktop-pme-source-cadence-telemetry.patch
 0179-desktop-pme-prefer-rx7900-vulkan-compute.patch
+0180-desktop-pme-motion-vector-engine.patch
 
 # Match the FEL subtitle renderer callback ABI without speculative mutation.
 0904-fel-subrandr-prefetch-callback.patch

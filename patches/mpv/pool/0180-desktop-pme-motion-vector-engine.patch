@@ -1,0 +1,913 @@
+--- a/video/filter/vf_plezy_pme.c
++++ b/video/filter/vf_plezy_pme.c
+@@ -79,10 +79,15 @@
+ #define PA_DS        4
+ #define PA_MED_K     5
+ #define PA_GAUSS_S   2.0f
++#ifdef __ARM_NEON
+ #define N_THREADS    4
++#else
++// Desktop CPUs have many cores; the CPU warp runs once per display phase.
++#define N_THREADS    12
++#endif
+ #define PME_INFERENCE_WINDOW 64
+ #define PME_MAX_OUTPUT_PHASES 7
+-#define PME_PHASE_RECOVERY_PAIRS 120
++#define PME_PHASE_RECOVERY_PAIRS 48
+ 
+ // BT.709 RGB[0,1] -> YUV limited range coefficients
+ // Y = YR*r + YG*g + YB*b + 16    (r,g,b in [0,1], coefficients pre-scaled by 255)
+@@ -1157,6 +1162,263 @@ static void zoh_fill_scaled(const AVMotionVector *mvs, int n_mvs,
+     }
+ }
+ 
++// ====================================================================
++// Block-matching motion estimation for decoders that export no vectors
++// ====================================================================
++//
++// FFmpeg exports codec motion vectors only for H.264 (and MPEG-2/4). HEVC,
++// AV1 and VP9 frames arrive without them, so the warp would degrade to a plain
++// blend. Estimate one vector per 32x32 luma block instead: full search at 1/8
++// scale, then refinement at 1/4 and 1/2 scale, each with a small motion
++// penalty so flat areas stay still, followed by a 3x3 vector median. The
++// result is written as AVMotionVector records with the decoder's convention
++// (motion = source - destination in the previous frame), so the existing flow,
++// prealignment and Vulkan warp consume it unchanged.
++
++#define PME_ME_BLOCK 32
++#define PME_ME_COARSE_RANGE 12
++#define PME_ME_LAMBDA 4u
++
++struct pme_me_plane {
++    uint8_t *data;
++    int w, h;
++};
++
++struct pme_me_pyramid {
++    struct pme_me_plane level[3]; // 1/2, 1/4, 1/8 scale
++};
++
++static void pme_me_pyramid_free(struct pme_me_pyramid *pyr)
++{
++    for (int i = 0; i < 3; i++)
++        free(pyr->level[i].data);
++    memset(pyr, 0, sizeof(*pyr));
++}
++
++static bool pme_me_pyramid_build(struct pme_me_pyramid *pyr, const uint8_t *src,
++                                 int stride, int w, int h)
++{
++    const uint8_t *in = src;
++    int in_stride = stride, in_w = w, in_h = h;
++    for (int l = 0; l < 3; l++) {
++        const int ow = in_w / 2, oh = in_h / 2;
++        uint8_t *out = malloc((size_t)ow * oh);
++        if (!out)
++            return false;
++        for (int y = 0; y < oh; y++) {
++            const uint8_t *r0 = in + (size_t)(2 * y) * in_stride;
++            const uint8_t *r1 = r0 + in_stride;
++            uint8_t *o = out + (size_t)y * ow;
++            for (int x = 0; x < ow; x++)
++                o[x] = (uint8_t)((r0[2 * x] + r0[2 * x + 1] + r1[2 * x] + r1[2 * x + 1] + 2) >> 2);
++        }
++        pyr->level[l] = (struct pme_me_plane){out, ow, oh};
++        in = out;
++        in_stride = in_w = ow;
++        in_h = oh;
++    }
++    return true;
++}
++
++static inline uint32_t pme_me_sad(const struct pme_me_plane *cur,
++                                  const struct pme_me_plane *ref,
++                                  int x, int y, int dx, int dy, int bs)
++{
++    const int rx = x + dx, ry = y + dy;
++    if (rx < 0 || ry < 0 || rx + bs > ref->w || ry + bs > ref->h)
++        return UINT32_MAX;
++    uint32_t sad = 0;
++    for (int j = 0; j < bs; j++) {
++        const uint8_t *a = cur->data + (size_t)(y + j) * cur->w + x;
++        const uint8_t *b = ref->data + (size_t)(ry + j) * ref->w + rx;
++        for (int i = 0; i < bs; i++)
++            sad += (uint32_t)abs((int)a[i] - (int)b[i]);
++    }
++    return sad;
++}
++
++static inline uint32_t pme_me_cost(uint32_t sad, int dx, int dy, int bs)
++{
++    if (sad == UINT32_MAX)
++        return UINT32_MAX;
++    // Penalty scaled to the block area keeps texture-less blocks at zero.
++    return sad + PME_ME_LAMBDA * (uint32_t)(abs(dx) + abs(dy)) * (uint32_t)(bs * bs) / 16u;
++}
++
++struct pme_me_job {
++    const struct pme_me_pyramid *cur, *ref;
++    int16_t *vx, *vy; // full-resolution vector per block
++    int bw, bh;       // block grid
++    int row_start, row_end;
++};
++
++static void pme_me_refine(const struct pme_me_plane *cur, const struct pme_me_plane *ref,
++                          int x, int y, int bs, int *dx, int *dy, int radius)
++{
++    int best_x = *dx, best_y = *dy;
++    uint32_t best = pme_me_cost(pme_me_sad(cur, ref, x, y, best_x, best_y, bs), best_x, best_y, bs);
++    const int cx = *dx, cy = *dy;
++    for (int j = -radius; j <= radius; j++) {
++        for (int i = -radius; i <= radius; i++) {
++            const uint32_t c = pme_me_cost(pme_me_sad(cur, ref, x, y, cx + i, cy + j, bs),
++                                           cx + i, cy + j, bs);
++            if (c < best) {
++                best = c;
++                best_x = cx + i;
++                best_y = cy + j;
++            }
++        }
++    }
++    *dx = best_x;
++    *dy = best_y;
++}
++
++static void *pme_me_thread_fn(void *arg)
++{
++    struct pme_me_job *job = arg;
++    const struct pme_me_plane *c8 = &job->cur->level[2], *r8 = &job->ref->level[2];
++    const struct pme_me_plane *c4 = &job->cur->level[1], *r4 = &job->ref->level[1];
++    const struct pme_me_plane *c2 = &job->cur->level[0], *r2 = &job->ref->level[0];
++    for (int by = job->row_start; by < job->row_end; by++) {
++        for (int bx = 0; bx < job->bw; bx++) {
++            // Block origin at each scale, shifted inward for partial edge blocks.
++            const int x8 = MPMIN(bx * (PME_ME_BLOCK / 8), c8->w - PME_ME_BLOCK / 8);
++            const int y8 = MPMIN(by * (PME_ME_BLOCK / 8), c8->h - PME_ME_BLOCK / 8);
++            int dx = 0, dy = 0;
++            if (x8 >= 0 && y8 >= 0) {
++                uint32_t best = pme_me_cost(pme_me_sad(c8, r8, x8, y8, 0, 0, PME_ME_BLOCK / 8), 0, 0,
++                                            PME_ME_BLOCK / 8);
++                for (int j = -PME_ME_COARSE_RANGE; j <= PME_ME_COARSE_RANGE; j++) {
++                    for (int i = -PME_ME_COARSE_RANGE; i <= PME_ME_COARSE_RANGE; i++) {
++                        const uint32_t c = pme_me_cost(
++                            pme_me_sad(c8, r8, x8, y8, i, j, PME_ME_BLOCK / 8), i, j, PME_ME_BLOCK / 8);
++                        if (c < best) {
++                            best = c;
++                            dx = i;
++                            dy = j;
++                        }
++                    }
++                }
++            }
++            dx *= 2;
++            dy *= 2;
++            const int x4 = MPMIN(bx * (PME_ME_BLOCK / 4), c4->w - PME_ME_BLOCK / 4);
++            const int y4 = MPMIN(by * (PME_ME_BLOCK / 4), c4->h - PME_ME_BLOCK / 4);
++            if (x4 >= 0 && y4 >= 0)
++                pme_me_refine(c4, r4, x4, y4, PME_ME_BLOCK / 4, &dx, &dy, 1);
++            dx *= 2;
++            dy *= 2;
++            const int x2 = MPMIN(bx * (PME_ME_BLOCK / 2), c2->w - PME_ME_BLOCK / 2);
++            const int y2 = MPMIN(by * (PME_ME_BLOCK / 2), c2->h - PME_ME_BLOCK / 2);
++            if (x2 >= 0 && y2 >= 0)
++                pme_me_refine(c2, r2, x2, y2, PME_ME_BLOCK / 2, &dx, &dy, 1);
++            job->vx[by * job->bw + bx] = (int16_t)(dx * 2);
++            job->vy[by * job->bw + bx] = (int16_t)(dy * 2);
++        }
++    }
++    return NULL;
++}
++
++static int16_t pme_me_median9(int16_t *v)
++{
++    for (int i = 1; i < 9; i++) {
++        const int16_t key = v[i];
++        int j = i - 1;
++        while (j >= 0 && v[j] > key) {
++            v[j + 1] = v[j];
++            j--;
++        }
++        v[j + 1] = key;
++    }
++    return v[4];
++}
++
++// Estimate vectors for curr relative to prev. Returns the number of vectors
++// written to *out (allocated with malloc), or 0 on failure.
++static int pme_estimate_motion(const struct mp_image *prev, const struct mp_image *curr,
++                               AVMotionVector **out)
++{
++    *out = NULL;
++    const int w = curr->w, h = curr->h;
++    if (w < 2 * PME_ME_BLOCK || h < 2 * PME_ME_BLOCK || prev->w != w || prev->h != h)
++        return 0;
++    struct pme_me_pyramid cur = {0}, ref = {0};
++    const int bw = (w + PME_ME_BLOCK - 1) / PME_ME_BLOCK;
++    const int bh = (h + PME_ME_BLOCK - 1) / PME_ME_BLOCK;
++    int16_t *vx = calloc((size_t)bw * bh, sizeof(int16_t));
++    int16_t *vy = calloc((size_t)bw * bh, sizeof(int16_t));
++    AVMotionVector *mv = calloc((size_t)bw * bh, sizeof(AVMotionVector));
++    int count = 0;
++    if (!vx || !vy || !mv ||
++        !pme_me_pyramid_build(&cur, curr->planes[0], curr->stride[0], w, h) ||
++        !pme_me_pyramid_build(&ref, prev->planes[0], prev->stride[0], w, h))
++        goto done;
++
++    pthread_t threads[N_THREADS - 1];
++    struct pme_me_job jobs[N_THREADS];
++    const int rows_per = (bh + N_THREADS - 1) / N_THREADS;
++    for (int t = 0; t < N_THREADS; t++) {
++        jobs[t] = (struct pme_me_job){
++            .cur = &cur, .ref = &ref, .vx = vx, .vy = vy, .bw = bw, .bh = bh,
++            .row_start = MPMIN(bh, t * rows_per),
++            .row_end = MPMIN(bh, (t + 1) * rows_per),
++        };
++    }
++    int started = 0;
++    for (int t = 0; t < N_THREADS - 1; t++) {
++        if (pthread_create(&threads[t], NULL, pme_me_thread_fn, &jobs[t]) != 0)
++            break;
++        started++;
++    }
++    for (int t = started; t < N_THREADS; t++)
++        pme_me_thread_fn(&jobs[t]);
++    for (int t = 0; t < started; t++)
++        pthread_join(threads[t], NULL);
++
++    for (int by = 0; by < bh; by++) {
++        for (int bx = 0; bx < bw; bx++) {
++            int16_t nx[9], ny[9];
++            int n = 0;
++            for (int j = -1; j <= 1; j++) {
++                for (int i = -1; i <= 1; i++) {
++                    const int sx = MPCLAMP(bx + i, 0, bw - 1);
++                    const int sy = MPCLAMP(by + j, 0, bh - 1);
++                    nx[n] = vx[sy * bw + sx];
++                    ny[n] = vy[sy * bw + sx];
++                    n++;
++                }
++            }
++            const int x0 = bx * PME_ME_BLOCK, y0 = by * PME_ME_BLOCK;
++            const int bwid = MPMIN(PME_ME_BLOCK, w - x0), bhgt = MPMIN(PME_ME_BLOCK, h - y0);
++            const int mx = pme_me_median9(nx), my = pme_me_median9(ny);
++            mv[count++] = (AVMotionVector){
++                .source = -1,
++                .w = (uint8_t)bwid,
++                .h = (uint8_t)bhgt,
++                .dst_x = (int16_t)(x0 + bwid / 2),
++                .dst_y = (int16_t)(y0 + bhgt / 2),
++                .src_x = (int16_t)(x0 + bwid / 2 + mx),
++                .src_y = (int16_t)(y0 + bhgt / 2 + my),
++                .motion_x = mx,
++                .motion_y = my,
++                .motion_scale = 1,
++            };
++        }
++    }
++
++done:
++    pme_me_pyramid_free(&cur);
++    pme_me_pyramid_free(&ref);
++    free(vx);
++    free(vy);
++    if (!count) {
++        free(mv);
++        return 0;
++    }
++    *out = mv;
++    return count;
++}
++
+ // Nearest-neighbor downsample (NEON-optimized for s=4)
+ static void downsample(const float *in, float *out, int H, int W, int s,
+                        int *oH, int *oW)
+@@ -1188,21 +1450,68 @@ static void downsample(const float *in, float *out, int H, int W, int s,
+ }
+ 
+ // Median filter 2D — uses partial insertion sort (much faster than qsort for k=25)
+-static void median_2d(const float *in, float *out, int H, int W, int k) {
++struct pme_band { void (*fn)(void *, int, int); void *ctx; int y0, y1; };
++
++static void *pme_parallel_band_fn(void *arg)
++{
++    struct pme_band *b = arg;
++    if (b->y1 > b->y0)
++        b->fn(b->ctx, b->y0, b->y1);
++    return NULL;
++}
++
++// Run fn over row bands of [0, rows) on N_THREADS threads.
++static void pme_parallel_rows(int rows, void (*fn)(void *ctx, int y0, int y1), void *ctx)
++{
++#define band pme_band
++    struct band bands[N_THREADS];
++    pthread_t threads[N_THREADS - 1];
++    bool started[N_THREADS - 1] = {0};
++    const int per = (rows + N_THREADS - 1) / N_THREADS;
++    for (int t = 0; t < N_THREADS; t++)
++        bands[t] = (struct band){fn, ctx, MPMIN(rows, t * per), MPMIN(rows, (t + 1) * per)};
++    for (int t = 0; t < N_THREADS - 1; t++)
++        started[t] = pthread_create(&threads[t], NULL, pme_parallel_band_fn, &bands[t]) == 0;
++    pme_parallel_band_fn(&bands[N_THREADS - 1]);
++    for (int t = 0; t < N_THREADS - 1; t++) {
++        if (started[t])
++            pthread_join(threads[t], NULL);
++        else
++            pme_parallel_band_fn(&bands[t]);
++    }
++#undef band
++}
++
++struct median_ctx { const float *in; float *out; int H, W, k; };
++
++static void median_2d_rows(void *opaque, int y_start, int y_end) {
++    const struct median_ctx *c = opaque;
++    const float *in = c->in;
++    float *out = c->out;
++    const int H = c->H, W = c->W, k = c->k;
+     int half = k / 2;
+     int karea = k * k;
+     int med_idx = karea / 2;
+-    for (int y = 0; y < H; y++)
++    for (int y = y_start; y < y_end; y++)
+         for (int x = 0; x < W; x++) {
+             float buf[PA_MED_K * PA_MED_K];
+             int cnt = 0;
++            bool uniform = true;
++            const float first = in[y * W + x];
+             for (int ky = -half; ky <= half; ky++) {
+                 int yy = y + ky; if (yy < 0) yy = 0; if (yy >= H) yy = H - 1;
+                 for (int kx = -half; kx <= half; kx++) {
+                     int xx = x + kx; if (xx < 0) xx = 0; if (xx >= W) xx = W - 1;
+-                    buf[cnt++] = in[yy * W + xx];
++                    buf[cnt] = in[yy * W + xx];
++                    uniform &= buf[cnt] == first;
++                    cnt++;
+                 }
+             }
++            // Block motion vectors make most windows constant.
++            if (uniform) {
++                out[y * W + x] = first;
++                continue;
++            }
+             // Partial selection: find median via partial insertion sort
+             // For 25 elements, this is faster than qsort (no function pointer overhead)
+             for (int i = 0; i <= med_idx; i++) {
+@@ -1215,6 +1524,11 @@ static void median_2d(const float *in, float *out, int H, int W, int k) {
+         }
+ }
+ 
++static void median_2d(const float *in, float *out, int H, int W, int k) {
++    struct median_ctx c = {in, out, H, W, k};
++    pme_parallel_rows(H, median_2d_rows, &c);
++}
++
+ // Gaussian blur separable
+ static void gauss_sep(float *data, float *tmp, int H, int W, float sigma) {
+     int ks = (int)(sigma * 6.0f) | 1;
+@@ -1248,9 +1562,15 @@ static void gauss_sep(float *data, float *tmp, int H, int W, float sigma) {
+ }
+ 
+ // Bilinear upsample
+-static void upsample(const float *in, float *out, int iH, int iW, int oH, int oW) {
++struct upsample_ctx { const float *in; float *out; int iH, iW, oH, oW; };
++
++static void upsample_rows(void *opaque, int y_start, int y_end) {
++    const struct upsample_ctx *c = opaque;
++    const float *in = c->in;
++    float *out = c->out;
++    const int iH = c->iH, iW = c->iW, oH = c->oH, oW = c->oW;
+     float sy = (float)iH / oH, sx = (float)iW / oW;
+-    for (int y = 0; y < oH; y++) {
++    for (int y = y_start; y < y_end; y++) {
+         float fy = y * sy; int y0 = (int)fy, y1 = y0 + 1; float wy = fy - y0;
+         if (y0 >= iH) y0 = iH - 1; if (y1 >= iH) y1 = iH - 1;
+         for (int x = 0; x < oW; x++) {
+@@ -1262,6 +1582,11 @@ static void upsample(const float *in, float *out, int iH, int iW, int oH, int oW
+     }
+ }
+ 
++static void upsample(const float *in, float *out, int iH, int iW, int oH, int oW) {
++    struct upsample_ctx c = {in, out, iH, iW, oH, oW};
++    pme_parallel_rows(oH, upsample_rows, &c);
++}
++
+ // ====================================================================
+ // Section 4: Inline bilinear YUV sampling helpers
+ // ====================================================================
+@@ -1352,7 +1677,7 @@ static void *phase2_thread_fn(void *arg)
+             a->blend_r[idx] = (1.0f - a->alpha) * r0 + a->alpha * r1;
+             a->blend_g[idx] = (1.0f - a->alpha) * g0 + a->alpha * g1;
+             a->blend_b[idx] = (1.0f - a->alpha) * b0 + a->alpha * b1;
+-            if (x % model_scale == 0 && y % model_scale == 0) {
++            if (a->input_buf && x % model_scale == 0 && y % model_scale == 0) {
+                 const size_t model_idx = (size_t)(y / model_scale) * model_W + x / model_scale;
+                 a->input_buf[0 * model_plane + model_idx] = r0;
+                 a->input_buf[1 * model_plane + model_idx] = g0;
+@@ -1623,11 +1948,17 @@ struct pme_scheduler_job {
+     struct mp_image *curr;
+     const AVMotionVector *mvs;
+     int n_mvs;
++    // Vectors estimated by the worker when the decoder exported none.
++    AVMotionVector *estimated_mvs;
+     double submitted_ms;
++    // Wall time when a worker began this pair; queue wait is excluded.
++    double started_ms;
+     double prev_pts;
+     double curr_pts;
+     struct pme_output_phase phases[PME_MAX_OUTPUT_PHASES];
+     struct mp_image *interp[PME_MAX_OUTPUT_PHASES];
++    // Wall time when the worker finished each generated phase.
++    double phase_ready_ms[PME_MAX_OUTPUT_PHASES];
+     int phase_count;
+     int phase_ready_count;
+     int phase_emit_index;
+@@ -1636,6 +1967,8 @@ struct pme_scheduler_job {
+     struct pme_job_metrics metrics;
+     bool success;
+     bool skip_interpolations;
++    // Warp along motion vectors without the model while Neural is bypassed.
++    bool vectors_only;
+     bool deadline_missed;
+     bool metrics_published;
+     bool discard;
+@@ -1713,6 +2046,32 @@ static const char *htp_mode_for_preset(const char *preset)
+ 
+ static int pme_cancelled(void *context);
+ 
++static int pme_init_vectors(struct pme_state *pme, struct mp_filter *f, int w, int h)
++{
++    memset(pme, 0, sizeof(*pme));
++    // Work at source resolution; the zero residual leaves the warped blend.
++    pme->model_w = w;
++    pme->model_h = h;
++    pme->model_scale = 1.0;
++    pme->in_elems = (uint64_t)w * h * 6;
++    pme->out_elems = (uint64_t)w * h * 3;
++    pme->input_buf = calloc((size_t)pme->in_elems, sizeof(float));
++    pme->output_buf = calloc((size_t)pme->out_elems, sizeof(float));
++    if (!pme->input_buf || !pme->output_buf) {
++        MP_WARN(f, "PME: could not allocate motion-vector buffers\n");
++        return -1;
++    }
++#ifdef PLEZY_HAVE_PME_VULKAN
++    pme->device_kind = PME_DEVICE_GPU;
++#else
++    pme->device_kind = PME_DEVICE_CPU;
++#endif
++    snprintf(pme->provider_name, sizeof(pme->provider_name), "MotionVectors");
++    pme->ready = 1;
++    MP_INFO(f, "PME: motion-vector interpolation ready (source %dx%d)\n", w, h);
++    return 0;
++}
++
+ static int pme_init(struct pme_state *pme, struct mp_filter *f, int w, int h,
+                     const char *model_path, const char *pme_library_path,
+                     const char *ort_library_path, const char *provider_manifest,
+@@ -1800,6 +2159,8 @@ static int pme_init(struct pme_state *pme, struct mp_filter *f, int w, int h,
+ 
+ static int pme_execute(struct pme_state *pme)
+ {
++    if (pme && pme->ready && !pme->session && !pme->api.library)
++        return 0; // vectors engine: the residual stays zero
+     if (!pme || !pme->ready || !pme->session)
+         return -1;
+     char error[256] = {0};
+@@ -1841,6 +2202,12 @@ static bool pme_provider_supports_parallel_sessions(const struct pme_state *pme)
+ // ====================================================================
+ 
+ #define PME_SCHEDULER_CAPACITY 2
++// The governor ignores this many pairs after start or a recovery so GPU clocks,
++// shader caches and provider allocators can settle before pairs are judged.
++#define PME_GOVERNOR_WARMUP_PAIRS 48
++// Bypass Neural when the worker's average load over this many recent pairs
++// exceeds the source-frame interval it has available.
++#define PME_GOVERNOR_WINDOW 24
+ #define PME_SOURCE_CADENCE_CONFIRMATION_PAIRS 24
+ 
+ enum pme_source_cadence_state {
+@@ -1860,6 +2227,14 @@ struct pme_opts {
+     char *preset;
+     bool allow_cpu;
+     bool require_neural;
++    int engine;
++};
++
++enum pme_engine {
++    PME_ENGINE_NEURAL,
++    // Motion-compensated interpolation from decoder or estimated vectors,
++    // without a model: no runtime, provider or model shape is required.
++    PME_ENGINE_VECTORS,
+ };
+ 
+ #define OPT_BASE_STRUCT struct pme_opts
+@@ -1871,6 +2246,7 @@ static const struct m_option vf_opts_fields[] = {
+     {"preset", OPT_STRING(preset)},
+     {"allow-cpu", OPT_BOOL(allow_cpu)},
+     {"require-neural", OPT_BOOL(require_neural)},
++    {"engine", OPT_CHOICE(engine, {"neural", PME_ENGINE_NEURAL}, {"vectors", PME_ENGINE_VECTORS})},
+     {0}
+ };
+ 
+@@ -1891,6 +2267,8 @@ struct pme_stats_snapshot {
+     double tensor_copy_ms;
+     double reconstruction_ms;
+     double pipeline_ms;
++    double motion_estimation_ms;
++    unsigned long long estimated_motion_pairs;
+     unsigned long long generated_frames;
+     unsigned long long scene_cut_bypasses;
+     unsigned long long deadline_misses;
+@@ -1926,9 +2304,16 @@ struct priv {
+     unsigned int inference_sample_count;
+     unsigned int inference_sample_next;
+     unsigned long long deadline_misses;
+-    double recent_deadline_misses[3];
+-    unsigned int recent_deadline_miss_count;
+-    unsigned int recent_deadline_miss_next;
++    // Rolling outcome of the most recent pairs, after a warm-up period.
++    double motion_estimation_ms;
++    unsigned long long estimated_motion_pairs;
++    // Pairs published since the last reset; early pairs run on a cold device.
++    int warm_pairs;
++    double recent_pair_load[PME_GOVERNOR_WINDOW];
++    double recent_pair_load_sum;
++    unsigned int recent_pair_count;
++    unsigned int recent_pair_next;
++    unsigned int governor_warmup_pairs;
+     double neural_bypass_until_ms;
+     bool neural_probe_pending;
+     unsigned long long neural_backoffs;
+@@ -2029,40 +2414,78 @@ static void start_neural_bypass(struct priv *p, struct mp_filter *f,
+     p->neural_bypass_until_ms = now_ms + 10000.0;
+     p->neural_probe_pending = true;
+     p->neural_backoffs++;
+-    p->recent_deadline_miss_count = 0;
+-    p->recent_deadline_miss_next = 0;
+-    MP_WARN(f, "PME: %s; using MPV smoothing for 10 seconds before a Neural recovery probe\n",
++    p->recent_pair_count = 0;
++    p->recent_pair_next = 0;
++    p->recent_pair_load_sum = 0.0;
++    p->governor_warmup_pairs = 0;
++    MP_WARN(f, "PME: %s; using motion-vector interpolation for 10 seconds before retrying Neural\n",
+             reason);
+ }
+ 
++// A pair misses its deadline when the worker could not finish it within the
++// source-frame interval: below that rate the queue grows and playback stalls.
++// Decoding runs ahead of presentation, so fixed pipeline latency is absorbed by
++// the read-ahead; measuring a phase against its own PTS offset (6-20 ms at 24 fps)
++// or including time spent waiting for the VO to pull the frame rejected every
++// pair even when the GPU kept up.
+ static bool record_deadline_miss(struct priv *p, struct mp_filter *f,
+-                                 double started_ms, double previous_pts,
+-                                 double current_pts)
++                                 double started_ms, double finished_ms,
++                                 double previous_pts, double current_pts)
+ {
+     if (!isfinite(previous_pts) || !isfinite(current_pts) ||
+         previous_pts == MP_NOPTS_VALUE || current_pts == MP_NOPTS_VALUE ||
+-        current_pts <= previous_pts)
++        current_pts <= previous_pts || !(finished_ms > 0.0))
+         return false;
+-    double budget_ms = (current_pts - previous_pts) * 1000.0 - 2.0;
++    const int workers = MPMAX(1, p->worker_count);
++    double budget_ms = (current_pts - previous_pts) * 1000.0 * workers - 2.0;
+     const double now_ms = get_time_ms();
+-    if (budget_ms <= 0.0 || now_ms - started_ms <= budget_ms)
++    if (budget_ms <= 0.0 || finished_ms - started_ms <= budget_ms)
+         return false;
+ 
++    (void)now_ms;
++    (void)f;
+     p->deadline_misses++;
+-    p->recent_deadline_misses[p->recent_deadline_miss_next] = now_ms;
+-    p->recent_deadline_miss_next = (p->recent_deadline_miss_next + 1) % 3;
+-    if (p->recent_deadline_miss_count < 3)
+-        p->recent_deadline_miss_count++;
+-
+-    const bool miss_storm = p->recent_deadline_miss_count == 3 &&
+-        now_ms - p->recent_deadline_misses[p->recent_deadline_miss_next] <= 2000.0;
+-    if (p->neural_probe_pending || miss_storm)
+-        start_neural_bypass(p, f, now_ms,
+-                            p->neural_probe_pending ? "Neural recovery probe missed its deadline" :
+-                                                      "three Neural deadlines were missed within two seconds");
+     return true;
+ }
+ 
++// Judge sustained throughput rather than single pairs. A pair that finishes a
++// little late is still emitted: the decoder runs ahead, so it reaches the VO in
++// time unless the worker falls behind on average. Each pair's load is its
++// compute time as a fraction of the source interval available to it; Neural is
++// bypassed when the window's mean load exceeds 1 or most pairs failed. The
++// warm-up after start and every recovery keeps a cold GPU from being judged.
++static void record_pair_outcome(struct priv *p, struct mp_filter *f, bool failed,
++                                double load)
++{
++    if (p->governor_warmup_pairs < PME_GOVERNOR_WARMUP_PAIRS) {
++        p->governor_warmup_pairs++;
++        return;
++    }
++    if (failed || !isfinite(load) || load < 0.0)
++        load = 2.0;
++    if (p->recent_pair_count == PME_GOVERNOR_WINDOW)
++        p->recent_pair_load_sum -= p->recent_pair_load[p->recent_pair_next];
++    else
++        p->recent_pair_count++;
++    p->recent_pair_load[p->recent_pair_next] = load;
++    p->recent_pair_load_sum += load;
++    p->recent_pair_next = (p->recent_pair_next + 1) % PME_GOVERNOR_WINDOW;
++
++    if (p->recent_pair_count < PME_GOVERNOR_WINDOW)
++        return;
++    const double mean_load = p->recent_pair_load_sum / PME_GOVERNOR_WINDOW;
++    if (mean_load > 1.0) {
++        MP_VERBOSE(f, "PME: mean Neural load %.2f of the source interval\n", mean_load);
++        start_neural_bypass(p, f, get_time_ms(),
++                            p->neural_probe_pending ?
++                                "Neural recovery could not sustain the source frame rate" :
++                                "Neural could not sustain the source frame rate");
++    } else if (p->neural_probe_pending) {
++        p->neural_probe_pending = false;
++        MP_INFO(f, "PME: Neural recovery sustained the source frame rate; resuming Neural output\n");
++    }
++}
++
+ // Context creation may include model loading and graph finalization. Run it
+ // off the filter thread: source frames pass through until the context is
+ // ready, then interpolation starts from the latest decoded frame pair.
+@@ -2080,11 +2503,13 @@ static int pme_cancelled(void *context)
+ static void *pme_init_thread_fn(void *arg)
+ {
+     struct priv *p = arg;
+-    const int init_ok = pme_init(&p->pme, p->filter, p->pme_init_width,
+-                                 p->pme_init_height, p->opts->model,
+-                                 p->opts->pme_library, p->opts->runtime,
+-                                 p->opts->provider_manifest, p->opts->preset,
+-                                 p->opts->allow_cpu) == 0;
++    const int init_ok = (p->opts->engine == PME_ENGINE_VECTORS ?
++        pme_init_vectors(&p->pme, p->filter, p->pme_init_width, p->pme_init_height) :
++        pme_init(&p->pme, p->filter, p->pme_init_width,
++                 p->pme_init_height, p->opts->model,
++                 p->opts->pme_library, p->opts->runtime,
++                 p->opts->provider_manifest, p->opts->preset,
++                 p->opts->allow_cpu)) == 0;
+     if (!init_ok)
+         pme_cleanup(&p->pme);
+     p->worker_count = init_ok ? 1 : 0;
+@@ -2350,7 +2775,7 @@ static struct mp_image *compute_interpolated(struct priv *p, int worker_index,
+         metrics->vulkan_dispatch_ms = get_time_ms() - dispatch_started;
+ 
+         const double tensor_copy_started = get_time_ms();
+-        for (int y = 0; y < model_h; y++) {
++        for (int y = 0; pme->session && y < model_h; y++) {
+             const size_t source_row = (size_t)y * W * 6;
+             const size_t model_row = (size_t)y * model_w;
+             for (int x = 0; x < model_w; x++) {
+@@ -2392,7 +2817,8 @@ static struct mp_image *compute_interpolated(struct priv *p, int worker_index,
+             args[t].curr_U = work_curr->planes[1]; args[t].curr_us = work_curr->stride[1];
+             args[t].curr_V = work_curr->planes[2]; args[t].curr_vs = work_curr->stride[2];
+             args[t].flow_x = ws->flow_x; args[t].flow_y = ws->flow_y;
+-            args[t].input_buf = pme->input_buf;
++            // Only the inferred phase needs the model input tensor.
++            args[t].input_buf = run_inference && pme->session ? pme->input_buf : NULL;
+             args[t].blend_r = ws->blend_rgb[0];
+             args[t].blend_g = ws->blend_rgb[1];
+             args[t].blend_b = ws->blend_rgb[2];
+@@ -2488,6 +2914,8 @@ static void publish_pme_stats_locked(struct priv *p)
+     p->published_stats.tensor_copy_ms = p->tensor_copy_ms;
+     p->published_stats.reconstruction_ms = p->reconstruction_ms;
+     p->published_stats.pipeline_ms = p->pipeline_ms;
++    p->published_stats.motion_estimation_ms = p->motion_estimation_ms;
++    p->published_stats.estimated_motion_pairs = p->estimated_motion_pairs;
+     p->published_stats.generated_frames = p->generated_frames;
+     p->published_stats.scene_cut_bypasses = p->scene_cut_bypasses;
+     p->published_stats.deadline_misses = p->deadline_misses;
+@@ -2546,13 +2974,17 @@ static void reset_pme_stats_locked(struct priv *p)
+     p->last_frame_generated = false;
+     p->neural_bypass_until_ms = 0.0;
+     p->neural_probe_pending = false;
+-    p->recent_deadline_miss_count = 0;
+-    p->recent_deadline_miss_next = 0;
++    p->recent_pair_count = 0;
++    p->recent_pair_next = 0;
++    p->recent_pair_load_sum = 0.0;
++    p->governor_warmup_pairs = 0;
++    p->warm_pairs = 0;
+     publish_pme_stats_locked(p);
+ }
+ 
+ static void pme_scheduler_job_clear(struct pme_scheduler_job *job)
+ {
++    free(job->estimated_mvs);
+     mp_image_unrefp(&job->prev);
+     mp_image_unrefp(&job->curr);
+     for (int i = 0; i < PME_MAX_OUTPUT_PHASES; i++)
+@@ -2641,8 +3073,22 @@ static void *pme_worker_thread_fn(void *arg)
+ 
+         struct pme_scheduler_job *job = &p->jobs[job_index];
+         job->state = PME_JOB_RUNNING;
++        job->started_ms = get_time_ms();
+         pthread_mutex_unlock(&p->pme_worker_mutex);
+ 
++        if (job->n_mvs <= 0 && job->prev && job->curr) {
++            const double estimate_started = get_time_ms();
++            job->n_mvs = pme_estimate_motion(job->prev, job->curr, &job->estimated_mvs);
++            job->mvs = job->estimated_mvs;
++            p->motion_estimation_ms = get_time_ms() - estimate_started;
++            p->estimated_motion_pairs++;
++        }
++
++        struct pme_state *job_pme = worker_index == 0 ? &p->pme : &p->pme_secondary;
++        if (job->vectors_only && job_pme->output_buf)
++            memset(job_pme->output_buf, 0, (size_t)job_pme->out_elems * sizeof(float));
++        const bool infer = !job->vectors_only;
++
+         struct pme_job_metrics metrics = {.pme_success = true};
+         bool all_success = true;
+         bool flow_prepared = false;
+@@ -2673,7 +3119,7 @@ static void *pme_worker_thread_fn(void *arg)
+                     job->phases[inference_phase_index].alpha,
+                     job->phases[inference_phase_index].pts,
+                     job->phases[inference_phase_index].duration,
+-                    get_time_ms(), false, false, true, &phase_metrics);
++                    get_time_ms(), false, false, infer, &phase_metrics);
+                 pme_accumulate_job_metrics(&metrics, &phase_metrics);
+                 if (!inference_interp || !phase_metrics.pme_success) {
+                     mp_image_unrefp(&inference_interp);
+@@ -2708,7 +3154,7 @@ static void *pme_worker_thread_fn(void *arg)
+                     job->mvs, job->n_mvs,
+                     job->phases[i].alpha, job->phases[i].pts,
+                     job->phases[i].duration, get_time_ms(), flow_prepared,
+-                    job->phase_count == 1, job->phase_count == 1,
++                    job->phase_count == 1, infer && job->phase_count == 1,
+                     &phase_metrics);
+                 pme_accumulate_job_metrics(&metrics, &phase_metrics);
+             }
+@@ -2724,6 +3170,7 @@ static void *pme_worker_thread_fn(void *arg)
+             const bool skipped = job->skip_interpolations;
+             if (!cancelled && !skipped) {
+                 job->interp[i] = interp;
++                job->phase_ready_ms[i] = get_time_ms();
+                 job->phase_ready_count = i + 1;
+                 job->metrics = metrics;
+             }
+@@ -2743,6 +3190,8 @@ static void *pme_worker_thread_fn(void *arg)
+         mp_image_unrefp(&job->curr);
+         job->mvs = NULL;
+         job->n_mvs = 0;
++        free(job->estimated_mvs);
++        job->estimated_mvs = NULL;
+ 
+         pthread_mutex_lock(&p->pme_worker_mutex);
+         bool wake_filter = !p->pme_worker_shutdown;
+@@ -3002,7 +3451,7 @@ static bool pme_submit_pair(struct priv *p, struct mp_filter *f,
+                             struct mp_image *prev, struct mp_image *curr,
+                             const AVMotionVector *mvs, int n_mvs,
+                             const struct pme_output_phase *phases, int phase_count,
+-                            struct mp_frame *source)
++                            struct mp_frame *source, bool vectors_only)
+ {
+     if (!phase_count)
+         return false;
+@@ -3043,6 +3492,7 @@ static bool pme_submit_pair(struct priv *p, struct mp_filter *f,
+         .source = *source,
+     };
+     memcpy(job->phases, phases, phase_count * sizeof(phases[0]));
++    job->vectors_only = vectors_only;
+     *source = (struct mp_frame){0};
+     const int tail = (p->output_head + p->output_count) % PME_SCHEDULER_CAPACITY;
+     p->output_order[tail] = slot;
+@@ -3098,13 +3548,18 @@ static void pme_publish_job_metrics_locked(struct priv *p, struct mp_filter *f,
+     p->pipeline_ms = job->metrics.pipeline_ms;
+     record_inference_sample(p, job->metrics.inference_ms);
+ 
+-    if (job->success && job->generated_count > 0 && p->neural_probe_pending) {
+-        p->neural_probe_pending = false;
+-        p->neural_bypass_until_ms = 0.0;
+-        MP_INFO(f, "PME: Neural recovery probe met its frame deadline; resuming Neural output\n");
+-    } else if (!job->success && p->neural_probe_pending) {
+-        start_neural_bypass(p, f, get_time_ms(), "Neural recovery probe failed");
++    double load = NAN;
++    if (job->success && job->phase_ready_count > 0 && job->curr_pts > job->prev_pts) {
++        const double interval_ms = (job->curr_pts - job->prev_pts) * 1000.0 *
++                                   MPMAX(1, p->worker_count);
++        load = (job->phase_ready_ms[job->phase_ready_count - 1] - job->started_ms) /
++               interval_ms;
+     }
++    if (p->warm_pairs < PME_GOVERNOR_WARMUP_PAIRS)
++        p->warm_pairs++;
++    // Vector-only pairs say nothing about whether the model keeps up.
++    if (!job->vectors_only && p->opts->engine == PME_ENGINE_NEURAL)
++        record_pair_outcome(p, f, !job->success, load);
+     job->metrics_published = true;
+     publish_pme_stats_locked(p);
+ }
+@@ -3175,23 +3630,17 @@ static bool pme_scheduler_emit(struct priv *p, struct mp_filter *f)
+         struct mp_image *interp = job->interp[phase];
+         job->interp[phase] = NULL;
+         if (!job->deadline_missed &&
+-            record_deadline_miss(p, f, job->submitted_ms, job->prev_pts,
+-                                 job->phases[phase].pts)) {
++            record_deadline_miss(p, f, job->started_ms,
++                                 job->phase_ready_ms[phase], job->prev_pts,
++                                 job->curr_pts)) {
++            // Late but finished: keep its frames and shed later phases,
++            // except while the device warms up after start or a seek.
+             job->deadline_missed = true;
+-            job->success = false;
+-            job->skip_interpolations = true;
+-            p->last_pme_success = false;
+-            pme_adapt_phase_budget_after_miss_locked(p, f, job);
+-            mp_image_unrefp(&interp);
+-            for (int i = job->phase_emit_index; i < job->phase_ready_count; i++)
+-                mp_image_unrefp(&job->interp[i]);
+-            job->phase_ready_count = job->phase_emit_index;
++            if (p->warm_pairs >= PME_GOVERNOR_WARMUP_PAIRS)
++                pme_adapt_phase_budget_after_miss_locked(p, f, job);
+             publish_pme_stats_locked(p);
+-            if (job->state == PME_JOB_RUNNING) {
+-                pthread_mutex_unlock(&p->pme_worker_mutex);
+-                return false;
+-            }
+-        } else if (interp) {
++        }
++        if (interp) {
+             if (job->state == PME_JOB_READY)
+                 pme_publish_job_metrics_locked(p, f, job);
+             job->generated_count++;
+@@ -3450,7 +3899,11 @@ static void f_process(struct mp_filter *f)
+         return;
+     }
+     const int w = mpi->w, h = mpi->h;
+-    const bool supported = ((w == 1280 && h == 720) || (w == 1920 && h == 1080)) &&
++    const bool vectors_shape = p->opts->engine == PME_ENGINE_VECTORS &&
++                               w % 2 == 0 && h % 2 == 0 && w >= 256 && h >= 144 &&
++                               w <= 1920 && h <= 1088;
++    const bool supported = (vectors_shape ||
++                            (w == 1280 && h == 720) || (w == 1920 && h == 1080)) &&
+                            mpi->imgfmt == IMGFMT_420P &&
+                            !(mpi->fields & MP_IMGFIELD_INTERLACED);
+     if (!supported) {
+@@ -3546,22 +3999,10 @@ static void f_process(struct mp_filter *f)
+             break;
+         }
+     }
+-    if (n_mvs <= 0) {
+-        mp_image_unrefp(&p->prev);
+-        p->prev = mp_image_new_ref(mpi);
+-        if (queued_outputs > 0 &&
+-            pme_queue_source(p, &frame, PME_OUTPUT_SOURCE))
+-            mp_filter_internal_mark_progress(f);
+-        else {
+-            mp_pin_in_write(f->ppins[1], frame);
+-            mp_filter_internal_mark_progress(f);
+-        }
+-        return;
+-    }
++    // Without decoder vectors the worker estimates them from the frame pair.
+ 
+-    // After three recent deadline misses, leave the expensive model path idle
+-    // while MPV's display-resample path continues. Retry one pair after the
+-    // cooldown; a successful deadline probe re-enables Neural processing.
++    // When the governor finds the model cannot sustain the source rate, leave
++    // it idle for a cooldown and re-judge it over a fresh window afterwards.
+     bool neural_bypass = false;
+     if (p->pme_worker_sync_initialized) {
+         pthread_mutex_lock(&p->pme_worker_mutex);
+@@ -3572,21 +4013,11 @@ static void f_process(struct mp_filter *f)
+         }
+         pthread_mutex_unlock(&p->pme_worker_mutex);
+     }
+-    if (neural_bypass) {
+-        mp_image_unrefp(&p->prev);
+-        p->prev = mp_image_new_ref(mpi);
+-        if (queued_outputs > 0 &&
+-            pme_queue_source(p, &frame, PME_OUTPUT_SOURCE))
+-            mp_filter_internal_mark_progress(f);
+-        else {
+-            mp_pin_in_write(f->ppins[1], frame);
+-            mp_filter_internal_mark_progress(f);
+-        }
+-        return;
+-    }
+-
++    // While Neural is bypassed, keep motion-compensated output from the
++    // vectors alone so smoothing does not visibly switch off.
+     const bool submitted = pme_submit_pair(p, f, p->prev, mpi, mvs, n_mvs,
+-                                           phases, phase_count, &frame);
++                                           phases, phase_count, &frame,
++                                           neural_bypass);
+     mp_image_unrefp(&p->prev);
+     p->prev = mp_image_new_ref(mpi);
+     if (submitted) {
+@@ -3728,6 +4159,9 @@ static bool f_command(struct mp_filter *f, struct mp_filter_command *cmd)
+     mp_tags_set_str(tags, "tensor-copy-ms", mp_tprintf(32, "%.3f", stats.tensor_copy_ms));
+     mp_tags_set_str(tags, "reconstruction-ms", mp_tprintf(32, "%.3f", stats.reconstruction_ms));
+     mp_tags_set_str(tags, "pipeline-ms", mp_tprintf(32, "%.3f", stats.pipeline_ms));
++    mp_tags_set_str(tags, "motion-estimation-ms", mp_tprintf(32, "%.3f", stats.motion_estimation_ms));
++    mp_tags_set_str(tags, "estimated-motion-pairs", mp_tprintf(32, "%llu", stats.estimated_motion_pairs));
++    mp_tags_set_str(tags, "engine", p->opts->engine == PME_ENGINE_VECTORS ? "vectors" : "neural");
+     mp_tags_set_str(tags, "generated-frames", mp_tprintf(32, "%llu", stats.generated_frames));
+     mp_tags_set_str(tags, "source-frames", mp_tprintf(32, "%d", p->frame_count));
+     mp_tags_set_str(tags, "scene-cut-bypasses", mp_tprintf(32, "%llu", stats.scene_cut_bypasses));
