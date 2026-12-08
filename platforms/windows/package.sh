@@ -97,7 +97,11 @@ rm -rf "$DEV_DIR/licenses"
 python3 "$ROOT/scripts/licenses.py" collect --group windows "$DEV_DIR/licenses" "${PAIRS[@]}"
 # --group goes first: the argparse of ubuntu-24.04's Python 3.12.3 gives
 # `check`'s component list nothing when an option follows the directory.
-python3 "$ROOT/scripts/licenses.py" check --group windows "$DEV_DIR/licenses" "${PAIRS[@]%%=*}"
+# winbuild enables davs2 (ffmpeg's AVS2 decoder) only for x86 targets
+# (cmake/packages_check.cmake), so aarch64's libmpv-2.dll does not link it.
+WITHOUT=()
+[[ "$ARCH" == aarch64 ]] && WITHOUT+=(--without davs2)
+python3 "$ROOT/scripts/licenses.py" check --group windows "${WITHOUT[@]}" "$DEV_DIR/licenses" "${PAIRS[@]%%=*}"
 
 ASSET="$OUT/libmpv-windows-$KEY-$ARCH.zip"
 rm -f "$ASSET"
