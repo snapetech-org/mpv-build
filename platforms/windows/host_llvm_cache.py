@@ -342,11 +342,54 @@ def prepare(args):
     print('Prepared explicit host LLVM cache validation/import steps; no donor stamps copied')
 
 
+def refresh(args):
+    """Re-record the runtime closure of a cached host LLVM on this host.
+
+    The archive cache is keyed by pins and recipes, not by the host's
+    packages, and install-build-dependencies.sh installs current Ubuntu
+    updates: a security update to a library the compiler links (the Nov 30
+    archive's on 2026-12-08) then fails every consumer's validate with
+    "runtime library bytes differ" although no compiler byte changed. The
+    prepare job runs this after installing the same dependencies as the build
+    jobs, so the receipt it hands them describes this run's hosts; their
+    validate still requires exactly that closure, the pins, the recipe and
+    working COFF output. Every cached file is verified against the receipt
+    first, and the compiler must still identify as the receipt says.
+    """
+    expected = sha(args.archive)
+    with tempfile.TemporaryDirectory(prefix='host-llvm-refresh-') as temporary:
+        staging = Path(temporary) / 'tree'
+        staging.mkdir()
+        receipt = unpack(args.archive, expected, staging)
+        if receipt['llvmCommit'] != llvm_pin() or receipt['image'] != args.image:
+            raise ValueError('Host LLVM pin or container image differs')
+        if compiler_identity(staging / 'bin/clang') != receipt['hostVersion']:
+            raise ValueError('Host LLVM version differs')
+        libraries = dynamic_libraries(staging / 'bin/llvm')
+        if libraries == receipt['dynamicLibraries']:
+            print(f'refresh: host LLVM runtime closure unchanged ({expected})')
+            return
+        changed = sorted(name for name in set(libraries) | set(receipt['dynamicLibraries'])
+                         if libraries.get(name) != receipt['dynamicLibraries'].get(name))
+        receipt = {**receipt, 'dynamicLibraries': libraries,
+                   'packages': run(['dpkg-query', '-W', '-f=${binary:Package}=${Version}\n']),
+                   'refreshedFrom': expected}
+        (staging / 'receipt.json').write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
+        output = Path(temporary) / 'host-llvm.tar.gz'
+        with tarfile.open(output, 'x:gz') as archive:
+            archive.add(staging / 'receipt.json', 'receipt.json')
+            for name in sorted(receipt['files']):
+                archive.add(staging / name, name, recursive=False)
+        shutil.move(str(output), str(args.archive))
+    print(f'refresh: re-recorded the host runtime closure ({", ".join(changed)}); '
+          f'{expected} -> {sha(args.archive)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['export', 'validate', 'install', 'prepare'])
+    parser.add_argument('command', choices=['export', 'validate', 'install', 'prepare', 'refresh'])
     parser.add_argument('--archive', type=Path, required=True)
-    parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--source', type=Path)
     parser.add_argument('--image', required=True)
     parser.add_argument('--prefix', type=Path)
     parser.add_argument('--stamps', type=Path)
@@ -354,6 +397,11 @@ def main():
     parser.add_argument('--build', type=Path)
     parser.add_argument('--winbuild', type=Path)
     args = parser.parse_args()
+    if args.command == 'refresh':
+        refresh(args)
+        return
+    if not args.source:
+        parser.error(f'{args.command} requires --source')
     if args.command == 'export':
         if not args.prefix or not args.stamps or not args.winbuild:
             parser.error('export requires --prefix, --stamps and --winbuild')

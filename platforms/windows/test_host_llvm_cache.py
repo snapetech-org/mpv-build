@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from host_llvm_cache import CROSS_TOOL_ALIASES, consume, installed_tool_names, llvm_recipe_sha256, prepare, restore_archive_tool_aliases, unpack
+from host_llvm_cache import CROSS_TOOL_ALIASES, consume, installed_tool_names, llvm_recipe_sha256, prepare, refresh, restore_archive_tool_aliases, unpack
 
 
 class HostCacheTest(unittest.TestCase):
@@ -50,6 +50,61 @@ class HostCacheTest(unittest.TestCase):
             for name in extra:
                 tar.addfile(tarfile.TarInfo(name))
         return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    def refresh_bundle(self, root, libraries):
+        contents = {'bin/llvm': b'llvm', 'bin/clang': b'clang'}
+        files = {name: {'sha256': hashlib.sha256(data).hexdigest(), 'mode': 0o755}
+                 for name, data in contents.items()}
+        return self.bundle(root, files, contents, receipt_fields={
+            'llvmCommit': 'pin', 'image': 'ubuntu-24.04', 'hostVersion': 'clang 22',
+            'dynamicLibraries': libraries, 'packages': 'old'})
+
+    def run_refresh(self, archive, libraries, version='clang 22', image='ubuntu-24.04'):
+        with patch('host_llvm_cache.llvm_pin', return_value='pin'), \
+             patch('host_llvm_cache.compiler_identity', return_value=version), \
+             patch('host_llvm_cache.dynamic_libraries', return_value=libraries), \
+             patch('host_llvm_cache.run', return_value='libz1=new'):
+            refresh(SimpleNamespace(archive=archive, image=image))
+
+    def test_refresh_rerecords_a_changed_runtime_closure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive, before = self.refresh_bundle(root, {'libz.so.1': 'a' * 64})
+            self.run_refresh(archive, {'libz.so.1': 'b' * 64})
+            after = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertNotEqual(before, after)
+            out = root / 'out'
+            receipt = unpack(archive, after, out)
+            self.assertEqual(receipt['dynamicLibraries'], {'libz.so.1': 'b' * 64})
+            self.assertEqual(receipt['refreshedFrom'], before)
+            self.assertEqual((out / 'bin/llvm').read_bytes(), b'llvm')
+
+    def test_refresh_leaves_an_unchanged_closure_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive, before = self.refresh_bundle(Path(temporary), {'libz.so.1': 'a' * 64})
+            self.run_refresh(archive, {'libz.so.1': 'a' * 64})
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), before)
+
+    def test_refresh_refuses_a_different_compiler_or_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive, before = self.refresh_bundle(Path(temporary), {'libz.so.1': 'a' * 64})
+            with self.assertRaisesRegex(ValueError, 'version differs'):
+                self.run_refresh(archive, {'libz.so.1': 'b' * 64}, version='clang 23')
+            with self.assertRaisesRegex(ValueError, 'image differs'):
+                self.run_refresh(archive, {'libz.so.1': 'b' * 64}, image='ubuntu-26.04')
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), before)
+
+    def test_refresh_rejects_a_tampered_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            contents = {'bin/llvm': b'evil', 'bin/clang': b'clang'}
+            files = {'bin/llvm': {'sha256': hashlib.sha256(b'llvm').hexdigest(), 'mode': 0o755},
+                     'bin/clang': {'sha256': hashlib.sha256(b'clang').hexdigest(), 'mode': 0o755}}
+            archive, _ = self.bundle(root, files, contents, receipt_fields={
+                'llvmCommit': 'pin', 'image': 'ubuntu-24.04', 'hostVersion': 'clang 22',
+                'dynamicLibraries': {}})
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                self.run_refresh(archive, {'libz.so.1': 'b' * 64})
 
     def test_cache_identity_uses_pristine_pinned_recipe_not_mutable_cmake_stamp(self):
         with tempfile.TemporaryDirectory() as temporary:

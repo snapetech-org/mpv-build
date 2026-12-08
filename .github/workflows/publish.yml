@@ -831,6 +831,18 @@ jobs:
             bash platforms/windows/install-build-dependencies.sh
           fi
 
+      # The archive cache is keyed by pins and recipes, but its receipt also
+      # records the runtime libraries the compiler links, which Ubuntu updates
+      # move. Install what the build jobs install and re-record that closure,
+      # so their validate compares against this run's hosts.
+      - name: Refresh the cached host compiler's runtime closure
+        if: steps.host-llvm-archive.outputs.cache-hit == 'true'
+        timeout-minutes: 20
+        run: |
+          bash platforms/windows/install-build-dependencies.sh
+          python3 platforms/windows/host_llvm_cache.py refresh \
+            --archive .cache/windows/host-llvm.tar.gz --image ubuntu-24.04
+
       - name: Export the restored host compiler
         id: host-llvm
         env:
