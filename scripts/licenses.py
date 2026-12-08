@@ -176,6 +176,9 @@ GROUP_RULES: dict[str, dict[str, Rule]] = {
         "shaderc": Rule(),
         "libplacebo": Rule(),
         "libbluray": Rule(),
+        # winbuild's libjxl clones no submodules and forces the system brotli, highway and lcms2
+        # (JPEGXL_FORCE_SYSTEM_*), which are packages with folders of their own here.
+        "libjxl": Rule(),
         "freetype2": RULES["freetype"],
         # The IJG licence of the libjpeg code is in README.ijg.
         "libjpeg": Rule(files=("README.ijg",)),

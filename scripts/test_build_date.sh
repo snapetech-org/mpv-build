@@ -307,6 +307,18 @@ def entries(path):
             yield member.name, [("tar mtime", member.mtime)], data
 
 
+def licence_text(name):
+    """A member under a `licenses/` folder (licenses.py collect).
+
+    Licence texts are copied byte for byte from the hash-pinned source trees,
+    so their contents are the sources' and cannot carry this build's clock;
+    the creation date in the XMP of Qualcomm's qairt LICENSE.pdf would
+    otherwise fail every Android arm64 leg. Their entry mtimes are still the
+    build's and stay checked.
+    """
+    return "licenses" in name.replace("!", "/").split("/")[:-1]
+
+
 def scan(path):
     """(member, where, how, text) for every build clock in an asset."""
     found = []
@@ -317,6 +329,8 @@ def scan(path):
             day = clock(int(value))
             if day:
                 found.append((name, field, f"{day}", f"{int(value)}"))
+        if licence_text(name):
+            continue
         for field, offset, value in header_fields(data):
             day = clock(value)
             if day:
@@ -434,6 +448,16 @@ with tempfile.TemporaryDirectory() as tmp:
         "libprobe.dll.a": ar_archive(0),
         "Probe.framework/Probe": macho_dylib(1),
     }
+    # A licence text keeps the dates its source wrote into it; its entry
+    # mtime is still the build's.
+    pdf = b"%PDF-1.7 <xmp:CreateDate>" + f"{today:%Y-%m-%d}T13:31:21-07:00".encode() + b"</xmp:CreateDate>"
+    path = Path(tmp) / "licence.tar.gz"
+    tarball(path, {"licenses/qairt/LICENSE.pdf": pdf, "assets/licenses/x/COPYING": pdf})
+    check(not scan(str(path))[0], "self-test: a date inside a licence text must not count as a build clock")
+    tarball(path, {"licenses/qairt/LICENSE.pdf": pdf}, mtime=int(dt.datetime.combine(today, dt.time(12), dt.timezone.utc).timestamp()))
+    check("tar mtime" in {hit[1] for hit in scan(str(path))[0]}, "self-test: a licence text's tar mtime is still checked")
+    tarball(path, {"lib/licenses.so": pdf})
+    check(scan(str(path))[0], "self-test: only members inside a licenses/ folder are exempt")
     for path in (Path(tmp) / "fixed.tar.gz", Path(tmp) / "fixed.zip"):
         (tarball if path.suffix == ".gz" else zipped)(path, clean)
         found, _ = scan(str(path))
