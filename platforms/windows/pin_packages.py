@@ -117,6 +117,11 @@ COMPONENTS = ("mpv", "ffmpeg", "libass", "libplacebo", "davs2")
 #     changed src/fcdir.c and they no longer apply, so every cold build
 #     failed. Pinned to be20036a, the newest main commit both apply to. Drop
 #     the pin once winbuild rebases its fontconfig patches.
+#   vulkan-headers, vulkan-loader: winbuild builds both main tips. Vulkan-
+#     Headers v1.4.370 (2026-12-04) dropped VK_KHR_portability_subset, which
+#     the pinned FEL FFmpeg's hwcontext_vulkan.c names, so a cold build fails
+#     in libavutil; the loader requires headers of at least its own version,
+#     so both are pinned to v1.4.369.
 EXTRA_COMPONENTS = {
     "mingw-w64": "toolchain/mingw-w64.cmake",
     "llvm": "toolchain/llvm/llvm.cmake",
@@ -129,6 +134,8 @@ EXTRA_COMPONENTS = {
     "dav2d": "packages/dav2d.cmake",
     "xevd": "packages/xevd.cmake",
     "lcevc_dec": "packages/lcevc_dec.cmake",
+    "vulkan-headers": "packages/vulkan-header.cmake",
+    "vulkan-loader": "packages/vulkan.cmake",
 }
 CUSTOM_DECODER_COMPONENTS = ("dav2d", "xevd", "lcevc_dec")
 GROUP = "windows"

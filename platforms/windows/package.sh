@@ -99,7 +99,9 @@ python3 "$ROOT/scripts/licenses.py" collect --group windows "$DEV_DIR/licenses" 
 # `check`'s component list nothing when an option follows the directory.
 # winbuild enables davs2 (ffmpeg's AVS2 decoder) only for x86 targets
 # (cmake/packages_check.cmake), so aarch64's libmpv-2.dll does not link it.
-WITHOUT=()
+# The Vulkan loader is pinned and built, but libmpv-2.dll loads the driver's
+# vulkan-1.dll at runtime instead of linking it (pin_packages.NOT_LINKED).
+WITHOUT=(--without vulkan-loader)
 [[ "$ARCH" == aarch64 ]] && WITHOUT+=(--without davs2)
 python3 "$ROOT/scripts/licenses.py" check --group windows "${WITHOUT[@]}" "$DEV_DIR/licenses" "${PAIRS[@]%%=*}"
 

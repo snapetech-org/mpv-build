@@ -197,18 +197,6 @@
       ],
       "overrides": {}
     },
-    "fontconfig": {
-      "kind": "git",
-      "version": "main-2026-10-30",
-      "url": "https://gitlab.freedesktop.org/fontconfig/fontconfig",
-      "ref": "main",
-      "commit": "be20036a56b47a8fea5012fc2896beed6481f3ec",
-      "provenance": "Font configuration for libass in the windows build. winbuild builds the main tip and applies its own fontconfig-0001/0002 patches with git am; upstream dff5c35 (\"Add portal indexer APIs\", 2026-10-30) changed src/fcdir.c and the patches no longer apply, so every cold windows build failed at fontconfig's patch step. be20036a (\"Fix deprecation warning for XML_GetCurrentLineNumber\", 2026-10-30) is the newest main commit both patches apply to (git apply --check over the 12 newest main commits, resolved 2026-10-31 from a clone of the repository). Drop this pin once winbuild rebases its fontconfig patches onto a newer main.",
-      "platforms": [
-        "windows"
-      ],
-      "overrides": {}
-    },
     "dav1d": {
       "kind": "git",
       "version": "1.5.4",
@@ -708,9 +696,19 @@
       "commit": "952f776f6573aafbb62ea717d871cd1d6816c387",
       "provenance": "Official Khronos v1.4.309 annotated tag object 691fa560c8a27d1255fa97e350a04cdca676e772 dereferences to this root commit. Verified with git ls-remote against the upstream repository. Matches the minimum Vulkan headers required by the pinned FEL engine.",
       "platforms": [
-        "linux"
+        "linux",
+        "windows"
       ],
-      "overrides": {}
+      "overrides": {
+        "windows": {
+          "kind": "git",
+          "version": "1.4.369",
+          "url": "https://github.com/KhronosGroup/Vulkan-Headers",
+          "ref": "v1.4.369",
+          "commit": "d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
+          "provenance": "winbuild builds the Vulkan-Headers main tip. v1.4.370 (ca4ece4, Vulkan-Docs 1.4.370, 2026-12-04) dropped VK_KHR_portability_subset from vulkan_beta.h, which the pinned FEL FFmpeg's hwcontext_vulkan.c still names, so every cold Windows build failed (publish run 48127758766, windows x86_64). v1.4.369 is the release before it: annotated tag acf5918e dereferences to this commit, verified with git ls-remote 2026-12-08. Pinned with the matching loader; drop both once the FFmpeg pin builds against 1.4.370."
+        }
+      }
     },
     "vulkan-loader": {
       "kind": "git",
@@ -720,9 +718,19 @@
       "commit": "809941a4ca137df69dc9c6e8eb456bd70309197c",
       "provenance": "Official Khronos lightweight tag v1.4.309 points directly to this root commit, verified with git ls-remote. Its project declares version 1.4.309; build against the matching separately pinned headers without automatic dependency updates. Bundle the resulting Linux loader, while hardware ICD drivers remain system supplied.",
       "platforms": [
-        "linux"
+        "linux",
+        "windows"
       ],
-      "overrides": {}
+      "overrides": {
+        "windows": {
+          "kind": "git",
+          "version": "1.4.369",
+          "url": "https://github.com/KhronosGroup/Vulkan-Loader",
+          "ref": "v1.4.369",
+          "commit": "bdeb6dc40fe4330a7dda0aa630a5b80c65c5f8f3",
+          "provenance": "winbuild builds the Vulkan-Loader main tip, whose CMakeLists requires VulkanHeaders of at least its own version, so it moves with the headers pin: the lightweight tag v1.4.369 points at this commit, verified with git ls-remote 2026-12-08. Windows builds it but libmpv-2.dll does not link it (pin_packages.NOT_LINKED); vulkan-1.dll comes from the GPU driver."
+        }
+      }
     },
     "libcdio": {
       "kind": "archive",
@@ -730,7 +738,9 @@
       "url": "https://github.com/libcdio/libcdio-C/releases/download/2.4.0/libcdio-2.4.0.tar.gz",
       "sha256": "bf7cde63762bb12db7755c395c441e49406fde7e1d9f9a9be7e3b940b1f405d7",
       "provenance": "Official GNU libcdio release asset, checked against the SHA-256 from the release API.",
-      "platforms": ["linux"]
+      "platforms": [
+        "linux"
+      ]
     },
     "libcdio-paranoia": {
       "kind": "archive",
@@ -738,7 +748,9 @@
       "url": "https://ftp.gnu.org/gnu/libcdio/libcdio-paranoia-10.2+2.0.2.tar.gz",
       "sha256": "99488b8b678f497cb2e2f4a1a9ab4a6329c7e2537a366d5e4fef47df52907ff6",
       "provenance": "GNU release archive, byte-for-byte identical to the project GitHub release asset.",
-      "platforms": ["linux"]
+      "platforms": [
+        "linux"
+      ]
     },
     "libdvdread": {
       "kind": "archive",
@@ -746,7 +758,9 @@
       "url": "https://download.videolan.org/pub/videolan/libdvdread/7.1.1/libdvdread-7.1.1.tar.xz",
       "sha256": "a0d47876548bec806774bbf8dbf20bb19ba139464383156b32eb8e59915b90a9",
       "provenance": "VideoLAN release archive, verified against its independently published SHA-256 sidecar.",
-      "platforms": ["linux"]
+      "platforms": [
+        "linux"
+      ]
     },
     "libdvdnav": {
       "kind": "archive",
@@ -754,7 +768,9 @@
       "url": "https://download.videolan.org/pub/videolan/libdvdnav/7.0.0/libdvdnav-7.0.0.tar.xz",
       "sha256": "a2a18f5ad36d133c74bf9106b6445806fa253b09141a46392550394b647b221e",
       "provenance": "VideoLAN release archive, verified against its independently published SHA-256 sidecar.",
-      "platforms": ["linux"]
+      "platforms": [
+        "linux"
+      ]
     },
     "libbluray_linux": {
       "kind": "archive",
@@ -762,7 +778,9 @@
       "url": "https://download.videolan.org/pub/videolan/libbluray/1.5.0/libbluray-1.5.0.tar.xz",
       "sha256": "f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2",
       "provenance": "VideoLAN release archive, verified against its independently published SHA-256 sidecar.",
-      "platforms": ["linux"]
+      "platforms": [
+        "linux"
+      ]
     },
     "libjxl": {
       "kind": "git",
@@ -771,7 +789,11 @@
       "ref": "v0.11.2",
       "commit": "332feb17d17311c748445f7ee75c4fb55cc38530",
       "provenance": "JPEG XL Project release v0.11.2, with pinned Brotli, Highway and Little CMS gitlinks taken from that release tree.",
-      "platforms": ["linux", "android", "apple"]
+      "platforms": [
+        "linux",
+        "android",
+        "apple"
+      ]
     },
     "libxml2": {
       "kind": "git",
@@ -780,7 +802,10 @@
       "ref": "v2.15.4",
       "commit": "96498992efa48d52b0e8b83058bd88dbdaf153c1",
       "provenance": "GNOME libxml2 v2.15.4 annotated tag 9fac185ccc0b719eb647db902d5c13c3aaa96263 dereferences to 96498992efa48d52b0e8b83058bd88dbdaf153c1. The source integrates DASH XML parsing without a shared libxml2 dependency.",
-      "platforms": ["linux", "android"]
+      "platforms": [
+        "linux",
+        "android"
+      ]
     },
     "xevd": {
       "kind": "git",
@@ -816,7 +841,12 @@
       "url": "https://github.com/saindriches/davs2",
       "ref": "f50435051b72c168c2b566c544e27fcff71ba61a",
       "commit": "f50435051b72c168c2b566c544e27fcff71ba61a",
-      "platforms": ["linux", "android", "apple", "windows"],
+      "platforms": [
+        "linux",
+        "android",
+        "apple",
+        "windows"
+      ],
       "provenance": "10-bit branch of the davs2 decoder already used by winbuild. All drivers resolve the same immutable object. The local series isolates pixel precision between active decoder workers."
     },
     "uavs3d": {

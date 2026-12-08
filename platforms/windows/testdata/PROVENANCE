@@ -83,3 +83,8 @@
 
 # dav2d.cmake is the repo-authored AV2 decoder package recipe.
 #   27d08f47348416916747186fa24454d8d4e8023a6e36673857e7bf0adafb3171  dav2d.cmake
+
+# vulkan-header.cmake and vulkan.cmake: commit 87e22100409984f2e46fc1895e3265a64f999893,
+# packages/, copied from a clone at that commit 2026-12-08.
+#   b8a40525e3c781c51663ed3dadd3bf837035b94cfac1c1c2589679b21567fe36  vulkan-header.cmake
+#   d904d9ffb4a86d14849824f34a932fadf0b18c9fe58619c83392a339943a0bef  vulkan.cmake

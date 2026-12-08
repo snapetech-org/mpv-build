@@ -549,7 +549,23 @@ def cmd_check():
     problems = []
     consumed = {group: names for group, names in group_components().items() if names}
     if VERSIONS_PATH.is_file():
-        components = json.loads(VERSIONS_PATH.read_text(encoding="utf-8")).get("components", {})
+        duplicates = []
+
+        def reject_duplicates(pairs):
+            seen = set()
+            for key, _ in pairs:
+                if key in seen:
+                    duplicates.append(key)
+                seen.add(key)
+            return dict(pairs)
+
+        # json keeps the last of two equal keys, so a merge that brings in a
+        # second entry for a component silently drops one of the pins.
+        components = json.loads(
+            VERSIONS_PATH.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates
+        ).get("components", {})
+        for key in sorted(set(duplicates)):
+            problems.append(f"{VERSIONS_PATH}: {key!r} appears more than once in one object")
         check_platform_declarations(components, problems)
     elif consumed:
         # The declaration check is the whole reason this file is read, so a

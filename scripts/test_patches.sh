@@ -195,6 +195,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run(tmp, "check")
     print("check requires attribution on backports, rebases and ports")
 
+# 3b. check: versions.json may not hold a key twice in one object.
+with tempfile.TemporaryDirectory() as tmp:
+    make_tree(tmp)
+    (Path(tmp) / "versions.json").write_text(
+        '{"components": {"widget": {"platforms": []}, "widget": {"platforms": []}}}\n',
+        encoding="utf-8",
+    )
+    result = run(tmp, "check", expect=1)
+    check("'widget' appears more than once" in result.stderr, "check must reject a duplicate versions.json key")
+    print("check rejects duplicate versions.json keys")
+
 # 4. apply / apply --check against a tiny git repository.
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / "src"
