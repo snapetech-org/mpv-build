@@ -50,6 +50,11 @@ Rebased onto 0080 as rebased for the n9.0.2 pin; the code is unchanged.
 
 
 For the FEL FFmpeg pin (46f23be8b1), whose http.c already carries the persistent range requests of 0080 and regroups HTTPContext: last_io sits with the per-connection state. The code is otherwise that of 0081.
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/9d5e8c3ca9e5ca271f92b15f5c912637dd941eb6 (patches/ffmpeg/pool/0081-http-reuse-a-connection-only-when-safe.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/libavformat/http.c b/libavformat/http.c
 index e61f3d8..479628e 100644

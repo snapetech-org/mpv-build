@@ -38,6 +38,10 @@ update_bytes_read() and get_raw_input_bytes() from the patched tree.
 
 For the FEL mpv base (kakulukia/mpv 16563d1): the same change; only the context differs.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/27c71f19728e3eb3d94ec1bf79b1181d50abd13a (patches/mpv/pool/0244-demux-publish-the-bytes-a-low-level-seek-reads.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/DOCS/man/input.rst b/DOCS/man/input.rst
 index 5b17e9e..85d74de 100644

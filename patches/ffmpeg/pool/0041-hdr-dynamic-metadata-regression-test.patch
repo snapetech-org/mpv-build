@@ -6,6 +6,11 @@ saturation enabled. The test compares the serializer's size query with its
 encoded size, then round-trips from a 0xA5-prefilled buffer and checks the
 decoded saturation fields, so an unwritten payload bit cannot pass unnoticed.
 
+Backport-of: FFmpeg 58c47ca583f2 ("tests/fate/libavutil: add FATE test for
+ hdr_dynamic_metadata", marcos ashton, 2026-04-18) and d46f27cf9407
+ ("tests/hdr_dynamic_metadata: Test tone_mapping_flag", Michael Niedermayer,
+ 2026-09-19)
+
 diff --git a/libavutil/Makefile b/libavutil/Makefile
 index 394812260e..88bd8d0bb2 100644
 --- a/libavutil/Makefile

@@ -26,6 +26,10 @@ hold the timestamp off for the whole backoff.
 
 For the FEL mpv base (kakulukia/mpv 16563d1), which anchors every post-flush timestamp (before upstream 0118 and Plezy #3116): the epoch check replaces that anchor outright with this patch's rule.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/dee52e52cfd7e441d99f83df79a84088f1df76d5 (patches/mpv/pool/0157-ao-audiotrack-drop-a-stale-or-pre-flush-pcm-timestamp.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
 index 6c3d49b..3469e3f 100644

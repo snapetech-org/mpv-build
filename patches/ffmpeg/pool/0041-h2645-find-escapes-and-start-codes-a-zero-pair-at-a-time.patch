@@ -39,6 +39,11 @@ with buffers sized exactly to the data, and by identical framemd5 of
 H.264/HEVC/DV test streams decoded in software and with VideoToolbox.
 
 Rebased onto the n9.0.2 pin (946fcce07b): the code is unchanged.
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/219eefe8115b624edf9dd1bd7bf23f1e2a30aaec (patches/ffmpeg/pool/0041-h2645-find-escapes-and-start-codes-a-zero-pair-at-a-time.patch)
+Rebased-by: snapetech (onto the n9.0.2 pin)
+
 ---
 diff --git a/libavcodec/h2645_parse.c b/libavcodec/h2645_parse.c
 index 3c2b3aa..7ae6f1e 100644

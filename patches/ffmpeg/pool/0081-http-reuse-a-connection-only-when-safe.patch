@@ -48,6 +48,10 @@ this is upstream; it should go there, and this patch goes when the pin
 has it.
 Rebased onto 0080 as rebased for the n9.0.2 pin; the code is unchanged.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/9d5e8c3ca9e5ca271f92b15f5c912637dd941eb6 (patches/ffmpeg/pool/0081-http-reuse-a-connection-only-when-safe.patch)
+Rebased-by: snapetech (onto the n9.0.2 pin)
+
 ---
 diff --git a/libavformat/http.c b/libavformat/http.c
 index a586e8b..aadb078 100644

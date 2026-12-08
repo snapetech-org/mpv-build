@@ -34,6 +34,11 @@ too, so both return memory the caller frees. Nothing called getBuffer
 before.
 
 For the FEL FFmpeg pin (46f23be8b1): its mediacodec_wrapper.c already reads MediaFormat heap buffers through duplicate()/slice()/get(byte[]), so the getBuffer rewrite is left out; the HDR metadata export is unchanged.
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/48ec69c1917a390cebe34b7cb3ec1cb2d0fcce09 (patches/ffmpeg/pool/0040-mediacodec-export-hdr-static-metadata.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
 index 2170f33..1552491 100644

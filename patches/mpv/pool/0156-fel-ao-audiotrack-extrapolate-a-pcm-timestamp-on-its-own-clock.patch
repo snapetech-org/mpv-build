@@ -14,6 +14,10 @@ tsAgeMs mixed the same clocks and reads CLOCK_MONOTONIC too.
 
 For the FEL mpv base (kakulukia/mpv 16563d1), which lacks upstream 0118: the timestamp extrapolation takes the modulo-2^32 integer sum from 0118 along with the CLOCK_MONOTONIC reading, since the double sum converted back to uint32_t is undefined outside [0, 2^32).
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/4b879a50193eff89eea9240276746ae230963422 (patches/mpv/pool/0156-ao-audiotrack-extrapolate-a-pcm-timestamp-on-its-own-clock.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/audio/out/ao_audiotrack.c b/audio/out/ao_audiotrack.c
 index 62eba7b..6c3d49b 100644

@@ -20,6 +20,10 @@ at the same time stay two. Packets with a position are keyed as before.
 
 For the FEL mpv base (kakulukia/mpv 16563d1): its seen_packet carries an animated flag, which a new entry starts at -1 (unknown).
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/71d1682f30a3276d105ce5e6e15f1a7b1abf4c58 (patches/mpv/pool/0242-sd-ass-tell-a-packet-without-a-position-by-its-payload.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/sub/sd_ass.c b/sub/sd_ass.c
 index a7a9ae4..9fccf1e 100644

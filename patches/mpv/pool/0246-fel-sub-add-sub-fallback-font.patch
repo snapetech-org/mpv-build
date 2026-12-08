@@ -17,6 +17,10 @@ unchanged.
 
 For the FEL mpv base (kakulukia/mpv 16563d1): only the options.rst context differs.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/c7b7e537df1605ca51ecb3fd55b1fe1c1aa6b823 (patches/mpv/pool/0246-sub-add-sub-fallback-font.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
 index 58e9d07..f0ddaa4 100644

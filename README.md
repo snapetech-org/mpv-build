@@ -26,6 +26,15 @@ the Linux driver from Plezy's `linux/packaging`; and the Windows driver wraps a
 pinned [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake).
 Development history up to the unification lives in those repositories.
 
+snapetech-org/mpv-build is a fork of
+[edde746/mpv-build](https://github.com/edde746/mpv-build) and merges its
+changes regularly. Most of the patch series, build drivers and tests here are
+edde746's work: upstream commits keep their authorship in this repository's
+history, and a patch rebased or ported onto our pins (the `-fel` patches, and
+FFmpeg's on n9.0.2 for Apple) names its upstream commit and author in
+`Originally-by:` and `Upstream:` lines. Patches backported from FFmpeg, mpv or
+libass credit their original authors and commits in their own headers.
+
 ## Layout
 
 | Path | Purpose |

@@ -50,6 +50,10 @@ and the empty plane.
 
 For the FEL mpv base (kakulukia/mpv 16563d1): osd_set_external2 is osd_set_bitmaps(type) there (it also carries OSDTYPE_DISC_MENU), and that is where the change is noted.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/8191ddf0d8031ca8f81cadab1d7b9d87aabe7315 (patches/mpv/pool/0153-vo-mediacodec-leave-the-osd-pipeline-asleep-while-nothing-can-change.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/sub/osd.c b/sub/osd.c
 index 802ba50..20df75d 100644

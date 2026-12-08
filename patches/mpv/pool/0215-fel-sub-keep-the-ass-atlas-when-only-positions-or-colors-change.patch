@@ -32,6 +32,10 @@ and to 0 elsewhere: on an iPhone the spares saved no CPU and held 7 MB.
 
 For the FEL mpv base (kakulukia/mpv 16563d1): mpv master moved mp_ass_packer to sub/packer.c as mp_sub_packer (shared with subrandr), so the atlas pool and reuse go there as mp_sub_packer_configure/_release; a subrandr pack drops the reuse state.
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/18cf6b2081cf2ccb5e583785e65ea5f87813f136 (patches/mpv/pool/0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
 index f0ddaa4..99f98ce 100644

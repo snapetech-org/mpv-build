@@ -28,6 +28,10 @@ over random lists).
 
 For the FEL mpv base (kakulukia/mpv 16563d1): the pixel-id region goes into sub/packer.c, and pixels_id joins the libass member of sub_bitmap's per-format union (read only for SUBBITMAP_LIBASS parts).
 
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/68431e18fcdc4ebd4b01597bec1f658072f9fa4b (patches/mpv/pool/0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch)
+Ported-by: snapetech (onto the FEL base; see the note above)
+
 ---
 diff --git a/sub/osd.h b/sub/osd.h
 index 17a3a8e..452e11a 100644
