@@ -120,6 +120,10 @@ typedef struct {
     atomic_int hw_buffer_count;
     int delay_flush;
     int refcount;
+    // Set once the codec has reported its own output format; until then the
+    // configured format's optional fields (crop, display size, colour, HDR)
+    // are not taken. The decoder sets it before every parse below.
+    _Bool has_output_format;
 } MediaCodecDecContext;
 typedef struct MediaCodecBuffer {
     MediaCodecDecContext *ctx;
@@ -411,6 +415,7 @@ static void parse_strict(MediaCodecDecContext *s, Format *format, int strict)
     AVCodecContext avctx = {.strict_std_compliance = strict};
     s->format = format;
     s->codec_name = "OMX.Nvidia.h265.decode";
+    s->has_output_format = 1;
     CHECK(mediacodec_dec_parse_video_format(&avctx, s, 1) == 0, "the format must parse");
 }
 
