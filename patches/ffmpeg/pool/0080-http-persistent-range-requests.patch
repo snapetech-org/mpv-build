@@ -87,6 +87,9 @@ Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
 Upstream: https://github.com/edde746/mpv-build/commit/410000623d29da238769e869a7d59c72fbc49c90 (patches/ffmpeg/pool/0080-http-persistent-range-requests.patch)
 Rebased-by: snapetech (onto the n9.0.2 pin)
 
+Backport-of: FFmpeg release/9.1 libavformat/http.c, 5f95a1e714 through
+ 8e9ce80c62 (the commits listed above, in upstream order)
+
 ---
 diff --git a/libavformat/http.c b/libavformat/http.c
 index ff94622..a586e8b 100644

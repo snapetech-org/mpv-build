@@ -1,6 +1,11 @@
 
 
 Rebased onto the upstream edde746/mpv-build vo_avfoundation stack (apple 0043-0057).
+
+Originally-by: snapetech
+Upstream: https://github.com/snapetech-org/mpv-build/commit/c436a51bf295691540f768b067b4fe2746132f66 (patches/mpv/pool/0042-avfoundation-videotoolbox-motion-interpolation.patch)
+Rebased-by: snapetech (onto upstream's apple 0043-0057)
+
 ---
 diff --git a/meson.build b/meson.build
 index fac7097..4177539 100644

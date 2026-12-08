@@ -476,6 +476,75 @@ def check_platform_declarations(components, problems):
                 )
 
 
+_HEADER_END = re.compile(r"^diff --git ", re.M)
+_TRAILER = re.compile(r"^([A-Z][A-Za-z]*(?:-[A-Za-z]+)*):[ \t]*(.*)$")
+_COMMIT_ID = re.compile(r"\b[0-9a-f]{7,40}\b")
+_COMMIT_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/commit/[0-9a-f]{7,40}\b")
+_REWORKED = re.compile(r"^(?:Rebased|Ported) onto\b", re.M)
+
+
+def _patch_trailers(header):
+    """Key -> values for the `Key: value` lines of a patch header; a line
+    indented under one continues it."""
+    trailers = {}
+    last = None
+    for line in header.splitlines():
+        match = _TRAILER.match(line)
+        if match:
+            last = trailers.setdefault(match.group(1), [])
+            last.append(match.group(2).strip())
+        elif last is not None and line[:1] in (" ", "\t") and line.strip():
+            last[-1] = f"{last[-1]} {line.strip()}"
+        else:
+            last = None
+    return trailers
+
+
+def check_attribution(component, pool_dir, pool_files, problems):
+    """Every patch credits the work it carries (AGENTS.md, Patch attribution).
+
+    A backport names what it backports. A patch rebased onto our pins or
+    ported onto the FEL bases names its author and the commit that added the
+    original, so a three-way merge never turns someone's work into ours.
+    """
+    for name in sorted(pool_files):
+        if not name.endswith(".patch"):
+            continue
+        text = (pool_dir / name).read_text(encoding="utf-8", errors="replace")
+        end = _HEADER_END.search(text)
+        header = text[: end.start()] if end else text
+        trailers = _patch_trailers(header)
+        where = f"{component}/pool/{name}"
+
+        if re.search(r"backport", header, re.I) and not any(
+            _COMMIT_ID.search(value) or "https://" in value
+            for value in trailers.get("Backport-of", [])
+        ):
+            problems.append(
+                f"{where}: a backport needs a `Backport-of:` trailer naming the "
+                f"source commit (hash), title and author, or its pull request (URL)"
+            )
+
+        sibling = name.replace("-fel-", "-", 1)
+        reworked = (
+            (sibling != name and sibling in pool_files)
+            or "Rebased-by" in trailers
+            or "Ported-by" in trailers
+            or _REWORKED.search(header)
+        )
+        if not (reworked or "Originally-by" in trailers or "Upstream" in trailers):
+            continue
+        if not any(trailers.get("Originally-by", [])):
+            problems.append(f"{where}: a rebased or ported patch needs `Originally-by: <author>`")
+        if not any(_COMMIT_URL.match(value) for value in trailers.get("Upstream", [])):
+            problems.append(
+                f"{where}: a rebased or ported patch needs `Upstream: "
+                f"https://github.com/<owner>/<repo>/commit/<sha>` (the commit that added the original)"
+            )
+        if reworked and not ("Rebased-by" in trailers or "Ported-by" in trailers):
+            problems.append(f"{where}: a rebased or ported patch needs `Rebased-by:` or `Ported-by:`")
+
+
 def cmd_check():
     problems = []
     consumed = {group: names for group, names in group_components().items() if names}
@@ -531,6 +600,8 @@ def cmd_check():
                     problems.append(f"{component}: {entry} is not a regular file")
                     continue
                 pool_files.add(entry.name)
+        if pool_dir.is_dir():
+            check_attribution(component, pool_dir, pool_files, problems)
 
         known_series = {"series.common"} | {f"series.{p}" for p in PLATFORMS}
         if VERSIONS_PATH.is_file():

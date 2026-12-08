@@ -120,6 +120,81 @@ with tempfile.TemporaryDirectory() as tmp:
     run(tmp, "check")
     print("check accepts the clean tree and rejects each violation")
 
+# 3. check: patches credit the work they carry (AGENTS.md, Patch attribution).
+with tempfile.TemporaryDirectory() as tmp:
+    component = make_tree(tmp)
+    pool = component / "pool"
+    body = "\ndiff --git a/x b/x\n"
+
+    def expect_problem(name, text, needle, message):
+        (pool / name).write_text(text + body, encoding="utf-8")
+        result = run(tmp, "check", expect=1)
+        check(name in result.stderr and needle in result.stderr, message)
+
+    # a backport that does not say what it backports
+    expect_problem(
+        "0002-zeta.patch",
+        "Subject: [PATCH] zeta (backport)\n\nBackport of something.\n",
+        "Backport-of:",
+        "check must require Backport-of: on a backport",
+    )
+    # Backport-of: without a commit or a URL
+    expect_problem(
+        "0002-zeta.patch",
+        "Subject: [PATCH] zeta (backport)\n\nBackport-of: FFmpeg, someone\n",
+        "Backport-of:",
+        "check must require a commit hash or URL in Backport-of:",
+    )
+    # a wrapped Backport-of: naming a commit passes
+    (pool / "0002-zeta.patch").write_text(
+        "Subject: [PATCH] zeta (backport)\n\nBackport-of: FFmpeg ("
+        "\"lavu: zeta\",\n Someone, 2026-01-01) a122b3c3b66f\n" + body,
+        encoding="utf-8",
+    )
+    run(tmp, "check")
+
+    # a FEL port of a pool patch, without its upstream author
+    (component / "series.apple").write_text(
+        "0002-zeta.patch\n0003-alpha.patch\n0003-fel-alpha.patch\n", encoding="utf-8"
+    )
+    expect_problem(
+        "0003-fel-alpha.patch",
+        "Subject: [PATCH] alpha\n\nFor the FEL base.\n---\n",
+        "Originally-by:",
+        "check must require Originally-by: on a -fel- port",
+    )
+    # Originally-by: without a commit URL, or without who reworked it
+    expect_problem(
+        "0003-fel-alpha.patch",
+        "Subject: [PATCH] alpha\n\nOriginally-by: A <a@example.org>\n"
+        "Upstream: edde746/mpv-build 18cf6b2\nPorted-by: B\n---\n",
+        "Upstream:",
+        "check must require Upstream: to be a GitHub commit URL",
+    )
+    expect_problem(
+        "0003-fel-alpha.patch",
+        "Subject: [PATCH] alpha\n\nOriginally-by: A <a@example.org>\n"
+        "Upstream: https://github.com/edde746/mpv-build/commit/18cf6b2081cf\n---\n",
+        "Ported-by:",
+        "check must require Rebased-by: or Ported-by: on a port",
+    )
+    # a header that says it was rebased counts as rework without the sibling
+    expect_problem(
+        "0001-common.patch",
+        "Subject: [PATCH] common\n\nRebased onto the n9.0.2 pin.\n---\n",
+        "Originally-by:",
+        "check must treat 'Rebased onto' as a rebase needing attribution",
+    )
+    (pool / "0001-common.patch").write_text("plain\n" + body, encoding="utf-8")
+    (pool / "0003-fel-alpha.patch").write_text(
+        "Subject: [PATCH] alpha\n\nOriginally-by: A <a@example.org>\n"
+        "Upstream: https://github.com/edde746/mpv-build/commit/18cf6b2081cf (p)\n"
+        "Ported-by: B (onto the FEL base)\n---\n" + body,
+        encoding="utf-8",
+    )
+    run(tmp, "check")
+    print("check requires attribution on backports, rebases and ports")
+
 # 4. apply / apply --check against a tiny git repository.
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / "src"

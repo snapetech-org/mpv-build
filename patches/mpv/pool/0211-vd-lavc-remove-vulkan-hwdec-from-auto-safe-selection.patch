@@ -13,6 +13,8 @@ decoding keeps regressing in FFmpeg. hwdec=auto now moves on to
 dxva2-copy, nvdec-copy and then software; hwdec=vulkan, vulkan-copy and
 auto-unsafe still reach it. mpv master has the same code.
 
+Backport-of: mpv d20d108d94 ("vd_lavc: remove Vulkan hwdec from auto-safe
+ selection"), Kacper Michajłow, 2026-04-15
 diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
 index 399e1d5..54ea8fd 100644
 --- a/video/decode/vd_lavc.c

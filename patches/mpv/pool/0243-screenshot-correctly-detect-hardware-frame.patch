@@ -12,6 +12,10 @@ not supported by libswscale". That is the path whenever the VO cannot take
 the screenshot itself, as with the render API on GLES (no tex_download):
 Plezy's Linux player on the Steam Deck. The check now asks the image's
 format.
+
+Backport-of: mpv b7b9ec204999 ("screenshot: correctly detect hardware frame",
+ PR #17186), llyyr, 2025-12-26
+
 ---
   player/screenshot.c | 2 +-
   1 file changed, 1 insertion(+), 1 deletion(-)

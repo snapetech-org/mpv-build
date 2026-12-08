@@ -13,6 +13,9 @@ AC-3/E-AC-3's 512/256-point IMDCTs. On a Pixel 7 the C codelet was the
 largest audio leaf of a 1080p H.264 + AAC playback (1.4 % of the app's
 cycles). armeabi-v7a has no tx asm at all and is unchanged.
 
+Backport-of: FFmpeg a122b3c3b66f ("lavu/tx: add AArch64 NEON inverse MDCT")
+ and 31d17a6cac2b ("lavu/tx: contiguous fast path for the AArch64 inverse
+ MDCT pre-rotation"), Lynne, 2026-06-04
 diff --git a/libavutil/aarch64/tx_float_init.c b/libavutil/aarch64/tx_float_init.c
 --- a/libavutil/aarch64/tx_float_init.c
 +++ b/libavutil/aarch64/tx_float_init.c

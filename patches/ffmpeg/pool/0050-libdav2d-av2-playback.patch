@@ -5,6 +5,8 @@ Backported from https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/23018.
 Downstream changes add AV02 IVF, multi-picture record timestamps, accurate
 IVF seeking and an explicit private codec ID shared by both FFmpeg pins.
 
+Backport-of: https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/23018 ("avcodec/avformat:
+ AV2 decoder and low-overhead OBU input"), Aditya Teltia
 diff --git a/configure b/configure
 index 374bd5c1..fd795c82 100755
 --- a/configure
