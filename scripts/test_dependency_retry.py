@@ -69,7 +69,7 @@ class DependencyRetryTests(unittest.TestCase):
                 "sys.exit(1 if n==1 else 0)\n")
             delays = []
             self.assertEqual(run([sys.executable, str(script)], root / "logs", sleep=delays.append), 0)
-            self.assertEqual(delays, [15])
+            self.assertEqual(delays, [60])
             self.assertEqual((root / "command.count").read_text(), "2")
             self.assertIn("Read timed out", (root / "logs/attempt-1.log").read_text())
             self.assertIn("BUILD SUCCESSFUL", (root / "logs/attempt-2.log").read_text())
@@ -81,7 +81,7 @@ class DependencyRetryTests(unittest.TestCase):
             status = run([sys.executable, "-c", f"print({TRANSIENT!r}); raise SystemExit(7)"],
                          root / "logs", sleep=delays.append)
             self.assertEqual(status, 7)
-            self.assertEqual(delays, [15, 30])
+            self.assertEqual(delays, [60, 120])
             self.assertEqual(len(list((root / "logs").glob("*.log"))), 3)
 
     def test_actual_test_failure_runs_once_and_propagates(self):

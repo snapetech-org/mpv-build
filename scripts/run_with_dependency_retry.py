@@ -61,7 +61,9 @@ def run(command, log_dir: Path, *, attempts=3, sleep=time.sleep) -> int:
             return 0
         if attempt == attempts or not dependency_transport_failure(path.read_text()):
             return status if status > 0 else 128 - status
-        delay = 15 * attempt
+        # Maven Central answers bursts from hosted runners with 429; seconds
+        # later it still does (publish runs 48127758766 and 48139613519).
+        delay = 60 * attempt
         print(f"Transient dependency download failed; retrying in {delay}s "
               f"({attempt + 1}/{attempts}). Evidence: {path}", flush=True)
         sleep(delay)
