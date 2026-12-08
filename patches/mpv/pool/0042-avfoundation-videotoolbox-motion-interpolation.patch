@@ -1,5 +1,9 @@
+
+
+Rebased onto the upstream edde746/mpv-build vo_avfoundation stack (apple 0043-0057).
+---
 diff --git a/meson.build b/meson.build
-index bf48be9..26a99c9 100644
+index fac7097..4177539 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -833,7 +833,7 @@ if features['spatial-audio']
@@ -11,8 +15,7 @@ index bf48be9..26a99c9 100644
                               'CoreImage', 'QuartzCore', 'Metal']
  if cc.has_header('UIKit/UIKit.h')
      vo_avfoundation_frameworks += ['UIKit']
-@@ -845,8 +845,9 @@ vo_avfoundation = dependency('appleframeworks', modules: vo_avfoundation_framewo
- features += {'vo-avfoundation': vo_avfoundation.found()}
+@@ -846,7 +846,8 @@ features += {'vo-avfoundation': vo_avfoundation.found()}
  if features['vo-avfoundation']
      dependencies += vo_avfoundation
      sources += files('video/out/avf_shaders.m',
@@ -23,10 +26,10 @@ index bf48be9..26a99c9 100644
  
  coreaudio = dependency('appleframeworks', modules: ['CoreFoundation', 'CoreAudio',
 diff --git a/player/command.c b/player/command.c
-index be75261..56b57ef 100644
+index 3344e51..c9f7e0d 100644
 --- a/player/command.c
 +++ b/player/command.c
-@@ -3051,6 +3051,16 @@ static int mp_property_vo(void *ctx, struct m_property *p, int action, void *arg
+@@ -3052,6 +3052,16 @@ static int mp_property_vo(void *ctx, struct m_property *p, int action, void *arg
                                  mpctx->video_out->driver->name : NULL);
  }
  
@@ -43,7 +46,7 @@ index be75261..56b57ef 100644
  static int mp_property_gpu_context(void *ctx, struct m_property *p, int action, void *arg)
  {
      MPContext *mpctx = ctx;
-@@ -4504,6 +4514,7 @@ static const struct m_property mp_properties_base[] = {
+@@ -4505,6 +4515,7 @@ static const struct m_property mp_properties_base[] = {
      {"vo-passes", mp_property_vo_passes},
      {"perf-info", mp_property_perf_info},
      {"current-vo", mp_property_vo},
@@ -648,7 +651,7 @@ index 0000000..572e0db
 +        [motion->session markPresented];
 +}
 diff --git a/video/out/vo.h b/video/out/vo.h
-index 160d860..8b96b53 100644
+index 18a3b0c..d38d779 100644
 --- a/video/out/vo.h
 +++ b/video/out/vo.h
 @@ -116,6 +116,7 @@ enum mp_voctrl {
@@ -672,10 +675,10 @@ index 160d860..8b96b53 100644
  enum mp_content_type {
      MP_CONTENT_NONE, // used for force-window
 diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
-index c60b4e6..9176836 100644
+index 5bcad60..8caeef6 100644
 --- a/video/out/vo_avfoundation.m
 +++ b/video/out/vo_avfoundation.m
-@@ -38,6 +38,7 @@
+@@ -40,6 +40,7 @@
  #include "video/mp_image.h"
  #include "video/hwdec.h"
  #include "sub/osd.h"
@@ -683,16 +686,16 @@ index c60b4e6..9176836 100644
  
  #import <CoreMedia/CoreMedia.h>
  #import <AVFoundation/AVFoundation.h>
-@@ -129,6 +130,8 @@ enum avf_presentation_mode {
+@@ -379,6 +380,8 @@ enum avf_presentation_mode {
  struct avfoundation_opts {
      bool composite_osd;
      bool pip_composite_osd;
 +    bool motion_interpolation;
 +    int motion_preset;
      int queue_lead_ms;
+     int queue_slack_ms;
      int presentation;
-     int osd_max_height;
-@@ -351,8 +354,19 @@ struct priv {
+@@ -603,6 +606,17 @@ struct priv {
  
      struct mp_image *next_image;
      double next_pts;
@@ -710,9 +713,7 @@ index c60b4e6..9176836 100644
      CMTimebaseRef timebase;
      int64_t next_present_host_ns;
      // Latest host stamp given to a video frame; see avf_host_present_ns().
-     int64_t last_host_present_ns;
-     int64_t next_media_pts_ns;
-@@ -1305,6 +1319,85 @@ static void avfoundation_opts_wakeup(void *ctx)
+@@ -1934,6 +1948,85 @@ static void avfoundation_opts_wakeup(void *ctx)
      vo_wakeup(ctx);
  }
  
@@ -798,8 +799,8 @@ index c60b4e6..9176836 100644
  static void update_avfoundation_options(struct vo *vo)
  {
      struct priv *p = vo->priv;
-@@ -1317,6 +1410,8 @@ static void update_avfoundation_options(struct vo *vo)
-     int old_queue_lead_ms = p->opts->queue_lead_ms;
+@@ -1947,6 +2040,8 @@ static void update_avfoundation_options(struct vo *vo)
+     int old_queue_slack_ms = p->opts->queue_slack_ms;
      int old_osd_max_height = p->opts->osd_max_height;
      bool old_osd_video_res = p->opts->osd_video_res;
 +    bool old_motion_interpolation = p->opts->motion_interpolation;
@@ -807,7 +808,7 @@ index c60b4e6..9176836 100644
  
      if (!m_config_cache_update(p->opts_cache))
          return;
-@@ -1329,6 +1424,15 @@ static void update_avfoundation_options(struct vo *vo)
+@@ -1961,6 +2056,15 @@ static void update_avfoundation_options(struct vo *vo)
          old_pip_composite_osd != p->opts->pip_composite_osd;
      bool osd_scale_changed = old_osd_max_height != p->opts->osd_max_height ||
          old_osd_video_res != p->opts->osd_video_res;
@@ -823,7 +824,7 @@ index c60b4e6..9176836 100644
  
      if (!composite_changed && !osd_scale_changed)
          return;
-@@ -3921,4 +4025,7 @@ static int preinit(struct vo *vo)
+@@ -5158,6 +5262,9 @@ static int preinit(struct vo *vo)
  
      p->opts_cache = m_config_cache_alloc(p, vo->global, &avfoundation_conf);
      p->opts = p->opts_cache->opts;
@@ -831,7 +832,9 @@ index c60b4e6..9176836 100644
 +    if (!p->motion)
 +        MP_WARN(vo, "Could not allocate VideoToolbox motion processor state\n");
      m_config_cache_set_wakeup_cb(p->opts_cache, avfoundation_opts_wakeup, vo);
-@@ -4282,8 +4389,58 @@ static void flip_page(struct vo *vo)
+     p->gl_opts_cache = m_config_cache_alloc(p, vo->global, &gl_video_conf);
+     m_config_cache_set_wakeup_cb(p->gl_opts_cache, avfoundation_opts_wakeup, vo);
+@@ -5730,6 +5837,54 @@ static void flip_page(struct vo *vo)
          int64_t t = mp_time_ns();
          CMSampleBufferRef video_buf = create_video_sample_buffer(vo, p->next_image);
          p->perf.video_sample_ns += mp_time_ns() - t;
@@ -884,17 +887,24 @@ index c60b4e6..9176836 100644
 +        if (!interpolation_samples_ready)
 +            interpolated_count = 0;
  
+         int64_t osd_pts_ns = sample_presentation_pts_ns(p);
+         if (osd_changes_deferred(p)) {
+@@ -5745,6 +5900,8 @@ static void flip_page(struct vo *vo)
+         bool osd_buf_has_subtitle = osd_buf && p->has_subtitle && p->cachedSubtitleBuffer;
+ 
          bool osd_enqueued = !osd_needed;
 +        bool video_enqueued = false;
 +        bool all_interpolated_enqueued = interpolation_samples_ready;
  
-         if (video_buf && wait_until_ready_for_more_media_data(vo, p->next_present_host_ns)) {
-             if (!p->presentation_host)
-@@ -4307,12 +4464,47 @@ static void flip_page(struct vo *vo)
-                 }
+         bool video_ready = video_buf &&
+             wait_until_ready_for_more_media_data(vo, p->next_present_host_ns);
+@@ -5778,12 +5935,48 @@ static void flip_page(struct vo *vo)
              }
+         }
  
+-        if (video_ready)
 -            enqueue_video_sample(vo, video_buf);
++        if (video_ready) {
 +            for (int i = 0; i < interpolated_count; i++) {
 +                if (!enqueue_video_sample(vo, generated[i])) {
 +                    all_interpolated_enqueued = false;
@@ -922,7 +932,7 @@ index c60b4e6..9176836 100644
 +            p->motion_previous_valid = true;
 +        } else {
 +            reset_motion_reference(p);
-         }
++        }
  
          if (osd_needed && !osd_enqueued)
              p->osd_change_id = 0;
@@ -939,16 +949,16 @@ index c60b4e6..9176836 100644
          if (osd_buf)
              CFRelease(osd_buf);
          if (video_buf)
-@@ -4356,6 +4548,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
-     mp_image_unrefp(&p->next_image);
- 
+@@ -5830,6 +6023,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     p->next_restart = false;
+     p->next_osd_now = frame->redraw && p->paused && !p->presentation_host;
      if (!frame->current || (frame->repeat && !frame->redraw)) {
 +        reset_motion_reference(p);
 +        p->next_motion_vsyncs = -1;
          p->next_pts = MP_NOPTS_VALUE;
          p->next_present_host_ns = mp_time_ns();
          p->next_media_pts_valid = false;
-@@ -4363,6 +4557,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -5837,6 +6032,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
          return true;
      }
  
@@ -956,7 +966,7 @@ index c60b4e6..9176836 100644
      p->next_image = mp_image_new_ref(frame->current);
      if (!p->next_image)
          return false;
-@@ -4450,6 +4645,10 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
+@@ -5946,6 +6142,10 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
  
      // Clear subtitles when video configuration changes
      struct priv *p = vo->priv;
@@ -967,7 +977,7 @@ index c60b4e6..9176836 100644
      p->ahead_last_pts = MP_NOPTS_VALUE;
      osd_cadence_reset(&p->ahead_cadence);
      mp_image_unrefp(&p->ahead_shown_image);
-@@ -4463,6 +4662,10 @@ static void uninit(struct vo *vo)
+@@ -5959,6 +6159,10 @@ static void uninit(struct vo *vo)
  {
      struct priv *p = vo->priv;
  
@@ -975,10 +985,10 @@ index c60b4e6..9176836 100644
 +    avf_motion_destroy(p->motion);
 +    p->motion = NULL;
 +
-     report_osd_perf(vo);
-     report_ahead_perf(vo);
-     if (p->ahead.started)
-@@ -4576,6 +4779,11 @@ static int control(struct vo *vo, uint32_t request, void *data)
+     drop_pending_osd(p);
+     if (p->osd_pending_timer) {
+         dispatch_source_cancel(p->osd_pending_timer);
+@@ -6102,6 +6306,11 @@ static int control(struct vo *vo, uint32_t request, void *data)
      struct priv *p = vo->priv;
  
      switch (request) {
@@ -988,17 +998,17 @@ index c60b4e6..9176836 100644
 +        return VO_TRUE;
 +    }
      case VOCTRL_CHECK_EVENTS:
-         if (atomic_exchange(&p->pending_presentation_resync, false))
-             recover_display_layer(vo, "presentation resume", true);
-@@ -4603,6 +4811,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+         if (atomic_exchange(&p->osd_pending_timer_fired, false))
+             present_pending_osd(vo, false);
+@@ -6142,6 +6351,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
          // seeks; the OSD layer is still cleared so stale subtitles don't
          // linger over the held frame.
          p->ahead_last_pts = MP_NOPTS_VALUE;
 +        reset_motion_reference(p);
+         restart_window(p);
          osd_cadence_reset(&p->ahead_cadence);
          clear_subtitle_cache(p);
-         p->not_ready_drop_count = 0;
-@@ -4661,6 +4870,11 @@ static const struct m_option avfoundation_options[] = {
+@@ -6213,6 +6423,11 @@ static const struct m_option avfoundation_options[] = {
      {"presentation", OPT_CHOICE(presentation,
          {"media", AVF_PRESENTATION_MEDIA},
          {"host", AVF_PRESENTATION_HOST})},
@@ -1010,7 +1020,7 @@ index c60b4e6..9176836 100644
      // Cap the OSD/subtitle rasterization height (0 = display resolution).
      // Inline OSD layer mode only; the layer upscales the result.
      {"osd-max-height", OPT_INT(osd_max_height), M_RANGE(0, 4320)},
-@@ -4676,6 +4890,7 @@ static const struct m_sub_options avfoundation_conf = {
+@@ -6233,6 +6448,7 @@ static const struct m_sub_options avfoundation_conf = {
      .size = sizeof(struct avfoundation_opts),
      .defaults = &(const struct avfoundation_opts){
          .queue_lead_ms = 128,

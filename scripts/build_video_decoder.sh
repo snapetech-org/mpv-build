@@ -44,6 +44,18 @@ case "$component" in
       -DVN_SDK_BUILD_DETAILS=OFF -DVN_SDK_TRACING=OFF -DVN_SDK_METRICS=OFF "$@"
     cmake --build "$build" --parallel "$jobs"
     cmake --install "$build"
+    # Its install copies the repository's licenses/ (LCEVCdec's own and those
+    # of what its samples, tools and wrappers vendor: fmt, nlohmann_json, vma,
+    # emscripten, ...) into <prefix>/licenses, the directory licenses.py collect
+    # fills with exactly what the artifact links. None of the vendored ones is
+    # built here (executables, tests, samples, JSON config and Vulkan are off);
+    # LCEVCdec's own text comes through the lcevc_dec rule.
+    if [[ -d "$install_prefix/licenses" ]]; then
+      for entry in "$source_dir"/licenses/* LCEVCdec; do
+        rm -rf "$install_prefix/licenses/$(basename "$entry")"
+      done
+      rmdir "$install_prefix/licenses" 2>/dev/null || true
+    fi
     runtime=${LCEVC_CXX_RUNTIME:-stdc++}
     [[ -z "${ANDROID_ABI:-}" ]] || runtime=c++_shared
     python3 "$SCRIPT_DIR/fix_lcevc_pkgconfig.py" \

@@ -6,7 +6,8 @@ set -euo pipefail
 # Builds the bundled libmpv.so for the linux platform group: dav1d, ffmpeg,
 # shaderc and libplacebo static into an install prefix (with nv-codec-headers'
 # header-only ffnvcodec feeding ffmpeg), our patched libass static on top,
-# then mpv as a shared libmpv linked against all of them.
+# then mpv as a shared libmpv linked against all of them, and copies each
+# one's licence texts into <prefix>/licenses/<component>/.
 # Every pin comes from the repo-root versions.json with `overrides.linux`
 # folded in; a missing pin is fatal, never defaulted.
 #
@@ -395,7 +396,19 @@ main() {
   # is FFmpeg's default as before, and --disable-stripping still keeps the
   # install from stripping anything: package.sh copies the DWARF into the
   # symbols zip, and the tarball's libmpv.so stays unstripped.
-  echo "==> Building ffmpeg $FFMPEG_VERSION (static, decoder-only)..."
+  #
+  # The only encoders are mjpeg and png, which mpv's screenshot commands
+  # (screenshot, screenshot-to-file) encode JPEG and PNG files with; without
+  # them every screenshot fails. The Windows group's FFmpeg has them already.
+  #
+  # scale_vaapi is mpv's hardware format conversion for VAAPI: when the decoder
+  # outputs a format the GL interop cannot map - xv30 from HEVC 4:4:4 10-bit,
+  # for one - mpv converts it on the GPU with this filter. Without it mpv does
+  # not fall back to copying back to the CPU; the VO fails to map every frame
+  # of the file. mpv deinterlaces VAAPI frames with its own vavpp and moves
+  # frames between GPU and CPU with its own hwupload/hwdownload, so no other
+  # VAAPI filter is needed.
+  echo "==> Building ffmpeg $FFMPEG_VERSION (static, decoders and image encoders)..."
   checkout_verified_ref \
     "$FFMPEG_URL" "$FFMPEG_REF" "$FFMPEG_COMMIT" \
     "$srcdir/ffmpeg-${FFMPEG_VERSION}"
@@ -412,6 +425,7 @@ main() {
     --disable-programs \
     --disable-doc \
     --disable-encoders \
+    --enable-encoder=mjpeg,png \
     --disable-muxers \
     --enable-muxer=spdif,mpegts,matroska \
     --disable-devices \
@@ -420,7 +434,7 @@ main() {
     --enable-parsers \
     --enable-bsfs \
     --disable-filters \
-    --enable-filter=alimiter,adelay,amix,asetpts,atrim,aecho,aformat,aresample,asetrate,aspectralstats,atempo,bass,equalizer,stereowiden,treble,volume,bwdif,decimate,fieldmatch,minterpolate,format,loudnorm,null,scale \
+    --enable-filter=acompressor,adelay,aecho,aeval,aformat,alimiter,amix,aresample,asetpts,asetrate,aspectralstats,atempo,atrim,bass,crossfeed,equalizer,stereowiden,treble,volume,bwdif,decimate,fieldmatch,minterpolate,format,loudnorm,null,scale,scale_vaapi,v360 \
     --enable-gnutls \
     --enable-vaapi \
     --enable-ffnvcodec \
@@ -601,6 +615,44 @@ main() {
   ninja -C build -j"$jobs"
   ninja -C build install
   finish_step mpv
+
+  # ─── Licence texts ─────────────────────────────────────────────────────────
+  # build_disc_readers.sh unpacks each disc reader to <srcdir>/<name>-<version>,
+  # the name without versions.json's _linux suffix.
+  local disc_licence_sources=()
+  local component tree
+  while read -r component tree; do
+    disc_licence_sources+=("$component=$srcdir/$tree")
+  done < <(python3 - "$VERSIONS_MANIFEST" <<'PY'
+import json, sys
+components = json.load(open(sys.argv[1]))["components"]
+for name in ("libcdio", "libcdio-paranoia", "libdvdread", "libdvdnav", "libbluray_linux"):
+    print(name, f"{name.removesuffix('_linux')}-{components[name]['version']}")
+PY
+  )
+  # Every source above is linked into libmpv.so (nv-codec-headers' loader is
+  # compiled in from its headers), so their licence texts go into the prefix
+  # for package.sh to ship; a component without one fails here.
+  python3 "$REPO_ROOT/scripts/licenses.py" collect "$prefix/licenses" \
+    "dav1d=$srcdir/dav1d-v${DAV1D_VERSION}" \
+    "nv-codec-headers=$srcdir/nv-codec-headers-${NV_CODEC_HEADERS_VERSION}" \
+    "ffmpeg=$srcdir/ffmpeg-${FFMPEG_VERSION}" \
+    "shaderc=$srcdir/shaderc-v${SHADERC_VERSION}" \
+    "libplacebo=$srcdir/libplacebo-v${LIBPLACEBO_VERSION}" \
+    "libass=$srcdir/libass-${LIBASS_VERSION}" \
+    "mpv=$srcdir/mpv-${MPV_VERSION}" \
+    "wayland-protocols=$srcdir/wayland-protocols-${WAYLAND_PROTOCOLS_VERSION}" \
+    "vulkan-headers=$srcdir/vulkan-headers-${VULKAN_HEADERS_VERSION}" \
+    "vulkan-loader=$srcdir/vulkan-loader-${VULKAN_LOADER_VERSION}" \
+    "dav2d=$srcdir/dav2d-${DAV2D_VERSION}" \
+    "libxml2=$srcdir/libxml2-${LIBXML2_VERSION}" \
+    "xevd=$srcdir/xevd-${XEVD_VERSION}" \
+    "davs2=$srcdir/davs2-${DAVS2_VERSION}" \
+    "uavs3d=$srcdir/uavs3d-${UAVS3D_VERSION}" \
+    "lcevc_dec=$srcdir/lcevc_dec-${LCEVC_DEC_VERSION}" \
+    "libjxl=$srcdir/libjxl-${LIBJXL_VERSION}" \
+    "${disc_licence_sources[@]}"
+  finish_step "licence texts"
   echo "==> libmpv build complete. Output in $prefix"
 }
 

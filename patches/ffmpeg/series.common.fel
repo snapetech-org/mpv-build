@@ -5,3 +5,12 @@
 0049-fel-align-libxevd-wrapper.patch
 0048-libxevd-reset-for-seeking.patch
 0050-libdav2d-av2-playback.patch
+
+# Persistent HTTP connections are reused only when that is safe (upstream
+# edde746/mpv-build 0081, not in FFmpeg yet; the pin already carries 0080).
+0081-fel-http-reuse-a-connection-only-when-safe.patch
+
+# ff_configure_buffers_for_index rescales each index timestamp once and walks
+# many streams together (upstream edde746/mpv-build 0043): a film with dozens
+# of subtitle tracks no longer stalls the open for tens of seconds on 32-bit ARM.
+0043-seek-rescale-index-timestamps-once.patch

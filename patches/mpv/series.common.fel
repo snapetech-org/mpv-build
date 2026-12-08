@@ -6,3 +6,20 @@
 0903-lcevc-hardware-base-fallback.patch
 0904-lcevc-before-hardware-submission-fel.patch
 0215-preroll-exact-avs-broadcast-seeks.patch
+
+# Upstream edde746/mpv-build mpv series.common additions through b3d4e66da.
+# The -fel patches are ports onto this base; each says what differs.
+0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
+0210-player-sync-restored-video-to-running-audio.patch
+0212-player-periodic-refreshes-on-playbacks-own-wakeups.patch
+0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
+0215-fel-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch
+0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
+0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
+0234-fel-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
+0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
+0241-stream-lavf-keep-the-http-connection-across-seeks.patch
+0242-fel-sd-ass-tell-a-packet-without-a-position-by-its-payload.patch
+0244-fel-demux-publish-the-bytes-a-low-level-seek-reads.patch
+0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+0246-fel-sub-add-sub-fallback-font.patch

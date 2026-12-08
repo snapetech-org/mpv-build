@@ -1,4 +1,3 @@
-0214-osd-ahead-repeat-an-unchanged-frame-on-request.patch
 0902-fel-android-integration.patch
 0180-ao-audiotrack-pause-without-flushing.patch
 
@@ -14,3 +13,16 @@
 0142-vo-mediacodec-queue-the-osd-plane-as-early-as-the-video.patch
 0143-vo-mediacodec-letterbox-fill-option.patch
 0145-vo-mediacodec-present-a-delayed-osd-plane-on-every-frame.patch
+
+# Upstream edde746/mpv-build mpv series.android additions through b3d4e66da
+# (its 0142, 0143, 0145 and 0214 are above already).
+0144-ao-audiotrack-resume-the-clock-when-the-passthrough-head-moves.patch
+0146-vo-mediacodec-draw-a-reused-ass-atlas-from-its-texture.patch
+0150-ao-audiotrack-wait-instead-of-writing-nothing.patch
+0151-ao-audiotrack-read-a-raw-passthrough-carrier-a-burst-at-a-time.patch
+0152-builtin-conf-libmpv-leaves-the-builtin-scripts-unloaded.patch
+0153-fel-vo-mediacodec-leave-the-osd-pipeline-asleep-while-nothing-can-change.patch
+0154-ao-audiotrack-read-a-passthrough-head-once-per-clock-sample.patch
+0155-ao-audiotrack-run-a-passthrough-track-at-audio-priority.patch
+0156-fel-ao-audiotrack-extrapolate-a-pcm-timestamp-on-its-own-clock.patch
+0157-fel-ao-audiotrack-drop-a-stale-or-pre-flush-pcm-timestamp.patch

@@ -14,7 +14,8 @@
     "scripts/stage_decoder_notices.py",
     "platforms/windows/testdata/dav2d.cmake",
     "platforms/windows/testdata/lcevc_dec.cmake",
-    "platforms/windows/testdata/xevd.cmake"
+    "platforms/windows/testdata/xevd.cmake",
+    "scripts/licenses.py"
   ],
   "artifacts": {
     "libmpv-windows": {
@@ -33,7 +34,8 @@
         "dav2d",
         "davs2",
         "xevd",
-        "lcevc_dec"
+        "lcevc_dec",
+        "fontconfig"
       ],
       "variants": [
         "x86_64",

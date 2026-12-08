@@ -8,6 +8,7 @@
 0034-player-drop-the-frame-held-for-the-old-ao-on-reload.patch
 0035-demux-dts-codec-profile-at-load.patch
 0208-demux-keep-the-first-new-packet-after-a-refresh-seek.patch
+0210-player-sync-restored-video-to-running-audio.patch
 # Codec profile at load and the pending-vid property, for the per-file decode
 # routing an embedder decides before the decoder exists.
 0204-demux-codec-profile-from-avcc-and-hvcc.patch
@@ -43,3 +44,55 @@
 0903-lcevc-hardware-base-fallback.patch
 0904-lcevc-before-hardware-submission.patch
 0215-preroll-exact-avs-broadcast-seeks.patch
+
+# hwdec=auto no longer picks Vulkan decoding (mpv master d20d108d94).
+0211-vd-lavc-remove-vulkan-hwdec-from-auto-safe-selection.patch
+# Fewer player wakeups during playback: the cache and OSD refreshes done on
+# playback's own wakeups instead of timers of their own (--coalesce-updates,
+# off by default).
+0212-player-periodic-refreshes-on-playbacks-own-wakeups.patch
+# --demuxer-hysteresis-secs also spares the demuxer thread its per-packet
+# wakeup while the hysteresis holds (no change at the default 0).
+0213-demux-let-the-hysteresis-keep-the-demuxer-thread-asleep.patch
+# A libass frame that only moves or recolors the previous frame's bitmaps
+# keeps its packed atlas (and atlas_id), and new atlases come from a small
+# pool of free ones (--sub-ass-atlas-reuse, --sub-ass-atlas-pool).
+0215-sub-keep-the-ass-atlas-when-only-positions-or-colors-change.patch
+# Startup: a hardware decoder is not opened twice for a file's first H.264
+# packet (demux_mkv's first_packet), and an FFmpeg log line that no instance
+# takes (libavformat logs every sample of an MP4's index) is turned away
+# before the callback's lock.
+0232-vd-lavc-no-first-packet-probe-with-a-hardware-decoder.patch
+0233-av-log-turn-a-line-nobody-takes-away-before-the-lock.patch
+# mp_ass_packer gives every libass bitmap an id for its pixels
+# (sub_bitmap.libass.pixels_id), stable while the bitmap stays in the frames'
+# image lists: a consumer that kept what it drew of a part can tell that the
+# part is the same without comparing pixels. Nothing reads it but
+# vo_avfoundation (apple 0048).
+0234-sub-give-libass-bitmaps-an-id-for-their-pixels.patch
+# Opening a file over HTTP: Matroska Tags stored after the clusters (where
+# mkvmerge puts them) wait for the Cues instead of costing two connections
+# before the first packet (--demuxer-mkv-defer-tags), and the stream keeps its
+# connection across the seeks of an open (FFmpeg patches 0080 and 0081).
+0240-demux-mkv-let-trailing-tags-wait-for-the-cues.patch
+0241-stream-lavf-keep-the-http-connection-across-seeks.patch
+# A text subtitle packet the demuxer delivers again after a seek is dropped by
+# its payload where it has no file position (HLS), so a line seen twice shows
+# once.
+0242-sd-ass-tell-a-packet-without-a-position-by-its-payload.patch
+# Software screenshots download a hardware frame again (upstream b7b9ec2):
+# with VA-API under the render API on GLES every screenshot failed.
+0243-screenshot-correctly-detect-hardware-frame.patch
+# demuxer-cache-state carries raw-input-bytes, the bytes read since the file
+# was opened, which also advances while a low level seek blocks the demuxer (a
+# Matroska file without Cues read up to a resume point): a client can tell a
+# long seek that is still reading from one that stopped (plezy#3128).
+0244-demux-publish-the-bytes-a-low-level-seek-reads.patch
+# The core thread stops the audio device listener before it exits, so
+# mpv_terminate_destroy() does not call into WASAPI's MMDevAPI.dll after COM
+# unloaded it with the core thread's apartment.
+0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
+# --sub-fallback-font sets libass's default family apart from --sub-font, so
+# a player keeps its bundled wide-coverage fonts behind a font the user picks
+# (plezy#95).
+0246-sub-add-sub-fallback-font.patch

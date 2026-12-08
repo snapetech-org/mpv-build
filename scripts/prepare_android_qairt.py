@@ -71,6 +71,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=Path, help='Reuse an existing official SDK archive after verification')
     parser.add_argument('--sdk-root', type=Path)
+    parser.add_argument('--cached-only', action='store_true',
+                        help='Print the staged root, failing instead of downloading when it is missing or stale')
     args = parser.parse_args()
     pin = json.loads((ROOT / 'versions.json').read_text())['components']['qairt']
     # The vendor permits development use, but not standalone SDK distribution.
@@ -78,6 +80,8 @@ def main():
     private_root = Path(os.environ.get('RUNNER_TEMP', ROOT / 'build' / 'private-sdk'))
     destination = args.sdk_root or private_root / 'qairt' / pin['version']
     if not cache_valid(destination, pin):
+        if args.cached_only:
+            raise SystemExit(f'QAIRT headers are not staged at {destination}; run the arm64 build first')
         if args.archive:
             extract_headers(args.archive, destination, pin)
         else:

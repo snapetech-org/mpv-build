@@ -1,1 +1,5 @@
 0902-fel-android-integration.patch
+
+# MediaCodec frames carry the decoder's static HDR metadata (upstream
+# edde746/mpv-build 0040; the pin already reads heap MediaFormat buffers).
+0040-fel-mediacodec-export-hdr-static-metadata.patch

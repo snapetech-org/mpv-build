@@ -133,6 +133,39 @@ jobs:
       - name: Test AVFoundation shader target geometry
         run: bash scripts/test_avf_shader_target.sh
 
+      - name: Test AVFoundation OSD canvas damage
+        run: ./scripts/test_avf_osd_damage.sh
+
+      - name: Test AVFoundation OSD blend kernel
+        run: ./scripts/test_avf_osd_blend.sh
+
+      - name: Test AVFoundation overlay colour
+        run: ./scripts/test_avf_osd_color.sh
+
+      - name: Test AVFoundation media-time stamp rule
+        run: ./scripts/test_avf_media_stamp.sh
+
+      - name: Test AVFoundation queue lead
+        run: ./scripts/test_avf_queue_lead.sh
+
+      - name: Test MediaCodec static HDR metadata on decoded frames
+        run: bash ./scripts/test_mediacodec_hdr.sh
+
+      - name: Test what demux_mkv reads behind the clusters, and when
+        run: bash ./scripts/test_demux_mkv_defer_tags.sh
+
+      - name: Test the bytes demuxer-cache-state reports during a low level seek
+        run: bash ./scripts/test_demux_raw_input_bytes.sh
+
+      - name: Test the pixel ids of libass bitmaps
+        run: bash ./scripts/test_ass_pixel_ids.sh
+
+      - name: Test TrueHD MAT padding across a seamless-branch timing jump
+        run: bash ./scripts/test_spdif_truehd_branch.sh
+
+      - name: Test HTTP connection reuse across seeks
+        run: bash ./scripts/test_http_persistent.sh
+
       - name: Test AVFoundation host presentation clock
         run: bash ./scripts/test_avf_host_present.sh
 

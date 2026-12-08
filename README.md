@@ -1047,6 +1047,31 @@ If you want the demo app to use the local build version, you need to modify `Pac
 
 The bundles (`frameworks`, `xcframeworks`), which include both `libmpv` and `FFmpeg` libraries, are licensed under the GPL v3.0.
 
+### Licence texts shipped with every artifact
+
+Every published artifact carries `licenses/<component>/`: the licence texts of
+each component linked into it, copied unchanged from the source tree the build
+compiled (root `COPYING*`/`LICENSE*`/`NOTICE*` files, vendored subtrees such as
+libplacebo's `3rdparty/` and libjxl's Brotli, Highway and Little CMS, licence
+comments cut out of header-only sources, and every crate libdovi links).
+`scripts/licenses.py collect` gathers them and fails the build when a component
+yields no text; `scripts/licenses.py check --group <group>` runs at packaging
+and fails unless every component in the group's `group.json` has its folder.
+
+- Linux: `licenses/` beside `lib/` and `include/` in the tarball.
+- Android: `licenses/` in each ABI tarball, merged into the AAR's
+  `assets/licenses/`. Only arm64 links the Qualcomm AI Runtime headers, so only
+  its tarball carries `qairt/`; packaging passes `--without qairt` elsewhere.
+- Windows: `licenses/` beside `libmpv-2.dll`, from the packages
+  `pin_packages.py --print-licence-sources` finds in the winbuild graph.
+- Apple: `Sources/_MPVKit/licenses/`, committed and bundled by SwiftPM into
+  every app that links MPVKit. `python3 scripts/licenses.py apple` regenerates
+  it from the Apple pins; CI runs `apple --check` and fails when it is stale.
+
+The decoder notices under `share/licenses/pleazyng-codecs/` (dav2d, xevd,
+davs2, uavs3d, LCEVC, libjxl and the disc readers) are still staged alongside
+for the consumers that read that layout.
+
 ### Bundled Dolby Vision experiments
 
 Normal Android, Linux and Windows engines include the pinned Profile 7 FEL

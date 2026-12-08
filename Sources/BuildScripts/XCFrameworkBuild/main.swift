@@ -943,6 +943,10 @@ private class BuildFFMPEG: BaseBuild {
         "--enable-filter=bass",
         "--enable-filter=stereowiden",
         "--enable-filter=treble",
+        "--enable-filter=acompressor",
+        "--enable-filter=aeval",
+        "--enable-filter=crossfeed",
+        "--enable-filter=v360",
 
         "--enable-filter=aformat", "--enable-filter=amix", "--enable-filter=anull",
         "--enable-filter=aresample",
