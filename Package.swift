@@ -91,8 +91,8 @@ let package = Package(
 
         .binaryTarget(
             name: "Libass",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libass-994f0b303c7b.xcframework.zip",
-            checksum: "430285daf87f999784bdc42946b0ee4f4c3dac0c0f7617ce32a238cb93726de0"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libass-d2565d39e704.xcframework.zip",
+            checksum: "aaf34ad801172a0a86357910a9a151d74c9cff46f8e035b1a27cee628af93cbd"
         ),
 
         .binaryTarget(
@@ -156,38 +156,38 @@ let package = Package(
 
         .binaryTarget(
             name: "Libavcodec",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavcodec-386e90033cc1.xcframework.zip",
-            checksum: "d17b251b9d6f247541a97bc27b8885d7607187b92c5cac884f28899d0b210dbc"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavcodec-46ce113ce783.xcframework.zip",
+            checksum: "34b2b3a71779c19c6b630ad52e1ea9f2d3f8a6a1501b5bf83f216699ec7a2009"
         ),
         .binaryTarget(
             name: "Libavdevice",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavdevice-386e90033cc1.xcframework.zip",
-            checksum: "9c789981a0944367036a094410bfbf51ab80197adae42bb26cc69a5fdec5a3d8"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavdevice-46ce113ce783.xcframework.zip",
+            checksum: "a5fecb545fb149e744e9502bc0bb36867334eb246d8329cd92cc9776b76c4e50"
         ),
         .binaryTarget(
             name: "Libavformat",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavformat-386e90033cc1.xcframework.zip",
-            checksum: "fb67161311bc23c98fca536291d31f5f8bbfcfdb0cadc91015a7c9f9f9d87cb3"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavformat-46ce113ce783.xcframework.zip",
+            checksum: "28438bf2a4a7ddbe0171dcfebc5f523b803e5c824d490e6ab4b7a354b341d1a5"
         ),
         .binaryTarget(
             name: "Libavfilter",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavfilter-386e90033cc1.xcframework.zip",
-            checksum: "e7de4fb9dbf1da8c33a54c3f19561eab4375c763a2a2200d8e235e0ea64c5e79"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavfilter-46ce113ce783.xcframework.zip",
+            checksum: "6d9705bd4b7dfda1f0eb6847cac5f4b2e43d92608689966b281cf15d5a0bd2d5"
         ),
         .binaryTarget(
             name: "Libavutil",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavutil-386e90033cc1.xcframework.zip",
-            checksum: "0f6ad7578d7fdbfa0ab3c86a09ced6887b02723dc2fd2d653c4716327daf07af"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libavutil-46ce113ce783.xcframework.zip",
+            checksum: "7c5cd5bfac1c748fadc4f212310de228f3e29264bba7e90747b6bccbb3116673"
         ),
         .binaryTarget(
             name: "Libswresample",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libswresample-386e90033cc1.xcframework.zip",
-            checksum: "5440f91bc8e5cac7f1d7c2670a4d9cbb04476a0f64da161e3f0d24c7737b1415"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libswresample-46ce113ce783.xcframework.zip",
+            checksum: "29212eb608fcb24a6f0832381a41f329cd0cc412f8aea372f087b2a872219fc8"
         ),
         .binaryTarget(
             name: "Libswscale",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libswscale-386e90033cc1.xcframework.zip",
-            checksum: "961ed603c80fa3e78263299ab2dc9ebbd3623c9a6e63620c7c28ab9ace278f0c"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libswscale-46ce113ce783.xcframework.zip",
+            checksum: "c4c949bc23569a8ac7b805c1d3b8311a6521da8b51dc10b271301a2ed4ee13e9"
         ),
 
         .binaryTarget(
@@ -204,8 +204,8 @@ let package = Package(
 
         .binaryTarget(
             name: "Libmpv",
-            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libmpv-7f7e20c706d4.xcframework.zip",
-            checksum: "96522ab984b799f11cd080c4eb060ec43452d058e9071c7e4eec41b01c4ffed6"
+            url: "https://github.com/snapetech-org/mpv-build/releases/download/binaries-apple/Libmpv-3883b6b1d2cc.xcframework.zip",
+            checksum: "cbd951862cf68e2468df802eb57ae6c0f7b8186cbe0e039d3625a64c7e6588f1"
         ),
         //AUTO_GENERATE_TARGETS_END//
     ]
