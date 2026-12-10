@@ -25,3 +25,4 @@
 
 # Match the FEL subtitle renderer callback ABI without speculative mutation.
 0904-fel-subrandr-prefetch-callback.patch
+0181-desktop-pme-native-depth-uhd.patch

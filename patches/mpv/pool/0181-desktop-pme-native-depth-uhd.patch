@@ -1,0 +1,1110 @@
+From: Codex <codex@openai.com>
+Subject: [PATCH] desktop PME: native-depth UHD vectors and letterboxed Neural
+
+Estimate bidirectional motion and warp native 8/10/12/16-bit planar YUV without
+converting HDR to an 8-bit SDR tensor. Preserve frame color metadata and retain
+source frames when the GPU or format is unavailable. Refuse per-frame Dolby
+Vision code values until reconstruction supplies a shared image domain.
+
+Fit cropped SDR films to fixed Neural tensors and crop the generated output
+back to the source aspect ratio. Carry the same padding offsets into decoder
+motion vectors. Expose processing dimensions and native-depth status.
+
+The optional OpenCL engine is shared with Pleazyng's TV implementation.
+Originally-by: Codex <codex@openai.com>
+Upstream: https://github.com/snapetech-org/pleazyng/commit/02d3a460bb3cefd5ae3dcef0af868af989fe0f8d (shared/cpp/motion)
+Ported-by: Codex <codex@openai.com> (onto the desktop plezy-pme filter)
+---
+--- a/video/filter/vf_plezy_pme.c
++++ b/video/filter/vf_plezy_pme.c
+@@ -51,6 +51,7 @@
+ #include "common/common.h"
+ #include "common/tags.h"
+ #include "filters/filter.h"
++#include "filters/f_autoconvert.h"
+ #include "filters/filter_internal.h"
+ #include "filters/user_filters.h"
+ #include "options/m_option.h"
+@@ -58,6 +59,8 @@
+ #include "video/mp_image.h"
+ #include "video/img_format.h"
+ #include "video/sws_utils.h"
++#include "plezy_pme/opencl_motion.h"
++#include "plezy_pme/model_geometry.h"
+ #include "plezy_motion_engine/pme_runtime.h"
+
+ // Optional Vulkan compute (GPU prealign + warp)
+@@ -1126,31 +1129,31 @@
+ // Resample decoder motion vectors into the model's working resolution.
+ static void zoh_fill_scaled(const AVMotionVector *mvs, int n_mvs,
+                             float *fx, float *fy, int H, int W,
+-                            int source_H, int source_W)
+-{
+-    if (W == source_W && H == source_H) {
++                            int source_H, int source_W, const struct pme_model_geometry *geometry)
++{
++    if (W == source_W && H == source_H && !geometry->x && !geometry->y) {
+         zoh_fill(mvs, n_mvs, fx, fy, H, W);
+         return;
+     }
+
+     memset(fx, 0, (size_t)H * W * sizeof(float));
+     memset(fy, 0, (size_t)H * W * sizeof(float));
+-    const float sx = (float)W / source_W;
+-    const float sy = (float)H / source_H;
++    const float sx = (float)geometry->width / source_W;
++    const float sy = (float)geometry->height / source_H;
+     for (int i = 0; i < n_mvs; i++) {
+         const AVMotionVector *m = &mvs[i];
+         if (m->source != -1) continue;
+         const float motion_scale = m->motion_scale > 0 ? (float)m->motion_scale : 1.0f;
+         const float mx = -(float)m->motion_x / motion_scale * sx;
+         const float my = -(float)m->motion_y / motion_scale * sy;
+-        const int x0 = (int)floorf(((float)m->dst_x - (float)m->w * 0.5f) * sx);
+-        const int y0 = (int)floorf(((float)m->dst_y - (float)m->h * 0.5f) * sy);
+-        const int x1 = (int)ceilf(((float)m->dst_x + (float)m->w * 0.5f) * sx);
+-        const int y1 = (int)ceilf(((float)m->dst_y + (float)m->h * 0.5f) * sy);
+-        const int bx = x0 < 0 ? 0 : x0;
+-        const int by = y0 < 0 ? 0 : y0;
+-        const int ex = x1 > W ? W : x1;
+-        const int ey = y1 > H ? H : y1;
++        const int x0 = (int)floorf(((float)m->dst_x - (float)m->w * 0.5f) * sx) + geometry->x;
++        const int y0 = (int)floorf(((float)m->dst_y - (float)m->h * 0.5f) * sy) + geometry->y;
++        const int x1 = (int)ceilf(((float)m->dst_x + (float)m->w * 0.5f) * sx) + geometry->x;
++        const int y1 = (int)ceilf(((float)m->dst_y + (float)m->h * 0.5f) * sy) + geometry->y;
++        const int bx = x0 < geometry->x ? geometry->x : x0;
++        const int by = y0 < geometry->y ? geometry->y : y0;
++        const int ex = x1 > geometry->x + geometry->width ? geometry->x + geometry->width : x1;
++        const int ey = y1 > geometry->y + geometry->height ? geometry->y + geometry->height : y1;
+         for (int y = by; y < ey; y++) {
+             float *fx_row = fx + (size_t)y * W + bx;
+             float *fy_row = fy + (size_t)y * W + bx;
+@@ -1882,10 +1885,13 @@
+     uint64_t in_elems, out_elems;
+     int model_w, model_h;
+     double model_scale;
++    struct pme_model_geometry geometry;
+     int ready;
++    bool native_depth;
+ };
+
+ struct pme_workspace {
++    PzMotion native_motion;
+     int alloc_w, alloc_h;
+     float *flow_x, *flow_y;
+     float *sm_a, *sm_b, *sm_tmp;
+@@ -2046,15 +2052,20 @@
+
+ static int pme_cancelled(void *context);
+
+-static int pme_init_vectors(struct pme_state *pme, struct mp_filter *f, int w, int h)
++static int pme_init_vectors(struct pme_state *pme, struct mp_filter *f, int w, int h,
++                            bool native_depth)
+ {
+     memset(pme, 0, sizeof(*pme));
+     // Work at source resolution; the zero residual leaves the warped blend.
+     pme->model_w = w;
+     pme->model_h = h;
+     pme->model_scale = 1.0;
+-    pme->in_elems = (uint64_t)w * h * 6;
+-    pme->out_elems = (uint64_t)w * h * 3;
++    pme->geometry = (struct pme_model_geometry){0, 0, w, h};
++    pme->native_depth = native_depth;
++    // GPU vector synthesis consumes native YUV planes directly. Do not also
++    // allocate unused full-size float model tensors for UHD frames.
++    pme->in_elems = native_depth ? 1 : (uint64_t)w * h * 6;
++    pme->out_elems = native_depth ? 1 : (uint64_t)w * h * 3;
+     pme->input_buf = calloc((size_t)pme->in_elems, sizeof(float));
+     pme->output_buf = calloc((size_t)pme->out_elems, sizeof(float));
+     if (!pme->input_buf || !pme->output_buf) {
+@@ -2066,7 +2077,9 @@
+ #else
+     pme->device_kind = PME_DEVICE_CPU;
+ #endif
+-    snprintf(pme->provider_name, sizeof(pme->provider_name), "MotionVectors");
++    snprintf(pme->provider_name, sizeof(pme->provider_name), "%s",
++             native_depth ? "OpenCLMotionVectors" : "MotionVectors");
++    if (native_depth) pme->device_kind = PME_DEVICE_GPU;
+     pme->ready = 1;
+     MP_INFO(f, "PME: motion-vector interpolation ready (source %dx%d)\n", w, h);
+     return 0;
+@@ -2075,7 +2088,7 @@
+ static int pme_init(struct pme_state *pme, struct mp_filter *f, int w, int h,
+                     const char *model_path, const char *pme_library_path,
+                     const char *ort_library_path, const char *provider_manifest,
+-                    const char *preset, bool allow_cpu)
++                    const char *preset, bool allow_cpu, bool letterbox)
+ {
+     memset(pme, 0, sizeof(*pme));
+     if (!model_path || !model_path[0] || !provider_manifest || !provider_manifest[0]) {
+@@ -2118,14 +2131,11 @@
+
+     const int model_h = (int)pme->info.input.dimensions[2];
+     const int model_w = (int)pme->info.input.dimensions[3];
+-    const double model_scale_x = (double)w / model_w;
+-    const double model_scale_y = (double)h / model_h;
+-    if (!isfinite(model_scale_x) || !isfinite(model_scale_y) ||
+-        fabs(model_scale_x - model_scale_y) > 1e-6 ||
+-        model_scale_x < 0.5 || model_scale_x > 4.0 ||
++    if (!pme_model_geometry(w, h, model_w, model_h, &pme->geometry) ||
++        (!letterbox && (pme->geometry.width != model_w || pme->geometry.height != model_h)) ||
+         pme->info.input.element_count != (uint64_t)model_w * model_h * 6 ||
+         pme->info.output.element_count != (uint64_t)model_w * model_h * 3) {
+-        MP_WARN(f, "PME: model %dx%d requires the same aspect ratio at a 0.5x–4x scale; got %dx%d\n",
++        MP_WARN(f, "PME: model %dx%d cannot accept source %dx%d with this geometry policy\n",
+                 model_w, model_h, w, h);
+         return -1;
+     }
+@@ -2134,7 +2144,7 @@
+     pme->out_elems = pme->info.output.element_count;
+     pme->model_w = model_w;
+     pme->model_h = model_h;
+-    pme->model_scale = model_scale_x;
++    pme->model_scale = (double)w / pme->geometry.width;
+     pme->input_buf = calloc((size_t)pme->in_elems, sizeof(float));
+     pme->output_buf = calloc((size_t)pme->out_elems, sizeof(float));
+     if (!pme->input_buf || !pme->output_buf) {
+@@ -2228,6 +2238,8 @@
+     bool allow_cpu;
+     bool require_neural;
+     int engine;
++    bool full_resolution;
++    bool letterbox;
+ };
+
+ enum pme_engine {
+@@ -2247,6 +2259,10 @@
+     {"allow-cpu", OPT_BOOL(allow_cpu)},
+     {"require-neural", OPT_BOOL(require_neural)},
+     {"engine", OPT_CHOICE(engine, {"neural", PME_ENGINE_NEURAL}, {"vectors", PME_ENGINE_VECTORS})},
++    // The option is also a consumer ABI check: older binaries reject a UHD /
++    // native-depth request instead of silently claiming an 8-bit path.
++    {"full-resolution", OPT_BOOL(full_resolution)},
++    {"letterbox", OPT_BOOL(letterbox)},
+     {0}
+ };
+
+@@ -2286,6 +2302,7 @@
+ };
+
+ struct priv {
++    struct mp_pin *in_pin;
+     struct pme_opts *opts;
+     struct mp_filter *filter;
+     bool last_pme_success;
+@@ -2503,13 +2520,16 @@
+ static void *pme_init_thread_fn(void *arg)
+ {
+     struct priv *p = arg;
++    const bool native_depth = p->opts->engine == PME_ENGINE_VECTORS &&
++        pz_motion_open(&p->worker_contexts[0].workspace.native_motion, 0);
+     const int init_ok = (p->opts->engine == PME_ENGINE_VECTORS ?
+-        pme_init_vectors(&p->pme, p->filter, p->pme_init_width, p->pme_init_height) :
++        (p->opts->full_resolution && !native_depth ? -1 :
++         pme_init_vectors(&p->pme, p->filter, p->pme_init_width, p->pme_init_height, native_depth)) :
+         pme_init(&p->pme, p->filter, p->pme_init_width,
+                  p->pme_init_height, p->opts->model,
+                  p->opts->pme_library, p->opts->runtime,
+                  p->opts->provider_manifest, p->opts->preset,
+-                 p->opts->allow_cpu)) == 0;
++                 p->opts->allow_cpu, p->opts->letterbox)) == 0;
+     if (!init_ok)
+         pme_cleanup(&p->pme);
+     p->worker_count = init_ok ? 1 : 0;
+@@ -2519,7 +2539,7 @@
+             &p->pme_secondary, p->filter, p->pme_init_width,
+             p->pme_init_height, p->opts->model, p->opts->pme_library,
+             p->opts->runtime, p->opts->provider_manifest,
+-            p->opts->preset, p->opts->allow_cpu) == 0;
++            p->opts->preset, p->opts->allow_cpu, p->opts->letterbox) == 0;
+         if (!secondary_ok)
+             pme_cleanup(&p->pme_secondary);
+         const bool same_provider = secondary_ok &&
+@@ -2537,7 +2557,7 @@
+     }
+     // Vulkan initialization is also asynchronous: creating the instance,
+     // buffers, and shader pipelines must not delay the first decoded frame.
+-    if (p->pme.ready && !pme_cancelled(p))
++    if (p->pme.ready && !p->pme.native_depth && !pme_cancelled(p))
+         vk_init(&p->vk, p->filter, p->pme.model_w, p->pme.model_h);
+     pthread_mutex_lock(&p->pme_init_mutex);
+     p->pme_checked = 1;
+@@ -2656,25 +2676,75 @@
+     return mp_time_ns() / 1e6;
+ }
+
+-static struct mp_image *pme_scale_image(struct mp_sws_context *sws,
+-                                         struct mp_image *source, int width, int height)
+-{
+-    struct mp_image *scaled = mp_image_alloc(source->imgfmt, width, height);
+-    if (!scaled)
++static struct mp_image *pme_fit_model(struct mp_sws_context *sws,
++                                       struct mp_image *source, int width, int height,
++                                       const struct pme_model_geometry *geometry)
++{
++    struct mp_image *canvas = mp_image_alloc(source->imgfmt, width, height);
++    if (!canvas) return NULL;
++    mp_image_copy_attributes(canvas, source);
++    mp_image_set_size(canvas, width, height);
++    mp_image_clear(canvas, 0, 0, width, height);
++    struct mp_image region = *canvas;
++    mp_image_crop(&region, geometry->x, geometry->y,
++                  geometry->x + geometry->width, geometry->y + geometry->height);
++    if (mp_sws_scale(sws, &region, source) < 0) {
++        mp_image_unrefp(&canvas);
+         return NULL;
+-    mp_image_copy_attributes(scaled, source);
+-    mp_image_set_size(scaled, width, height);
+-    scaled->params.crop = (struct mp_rect){
+-        .x0 = source->params.crop.x0 * width / source->w,
+-        .y0 = source->params.crop.y0 * height / source->h,
+-        .x1 = source->params.crop.x1 * width / source->w,
+-        .y1 = source->params.crop.y1 * height / source->h,
+-    };
+-    if (mp_sws_scale(sws, scaled, source) < 0) {
+-        mp_image_unrefp(&scaled);
++    }
++    return canvas;
++}
++
++// Three native-endian planar YUV components, kept in their original transfer
++// and matrix. Dolby Vision must first be reconstructed into a common image
++// domain; its per-frame reshaping metadata cannot be copied onto warped code
++// values. Refuse that case instead of producing a plausible but wrong picture.
++static bool pme_native_yuv(const struct mp_image *image, struct mp_regular_imgfmt *format)
++{
++    if (!image || image->dovi || image->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION ||
++        !mp_get_regular_imgfmt(format, image->imgfmt) ||
++        format->component_type != MP_COMPONENT_TYPE_UINT || format->num_planes != 3 ||
++        format->component_size < 1 || format->component_size > 2 || format->component_pad > 0 ||
++        format->chroma_xs > 1 || format->chroma_ys > 1)
++        return false;
++    for (int i = 0; i < 3; i++)
++        if (format->planes[i].num_components != 1 || format->planes[i].components[0] != i + 1)
++            return false;
++    return true;
++}
++
++static struct mp_image *compute_native_depth(struct pme_workspace *ws,
++                                              struct mp_image *prev, struct mp_image *curr,
++                                              double alpha, double pts, double duration,
++                                              bool prepared, struct pme_job_metrics *metrics)
++{
++    struct mp_regular_imgfmt format;
++    if (!pme_native_yuv(curr, &format) || prev->imgfmt != curr->imgfmt ||
++        prev->w != curr->w || prev->h != curr->h ||
++        !pl_color_repr_equal(&prev->params.repr, &curr->params.repr) ||
++        !pl_color_space_equal(&prev->params.color, &curr->params.color))
+         return NULL;
+-    }
+-    return scaled;
++    const int bits = format.component_size * 8 + format.component_pad;
++    const uint8_t *a[3] = {prev->planes[0], prev->planes[1], prev->planes[2]};
++    const uint8_t *b[3] = {curr->planes[0], curr->planes[1], curr->planes[2]};
++    const double start = get_time_ms();
++    if (!prepared && !pz_motion_prepare(&ws->native_motion, a, prev->stride, b, curr->stride,
++                                        curr->w, curr->h, format.chroma_xs, format.chroma_ys, bits))
++        return NULL;
++    metrics->preprocessing_ms = get_time_ms() - start;
++    struct mp_image *out = mp_image_new_copy(alpha < 0.5 ? prev : curr);
++    if (!out) return NULL;
++    if (!pz_motion_render(&ws->native_motion, out->planes, out->stride, (float)alpha)) {
++        mp_image_unrefp(&out);
++        return NULL;
++    }
++    out->pts = pts;
++    out->pkt_duration = duration;
++    out->nominal_fps = 1.0 / duration;
++    metrics->pme_success = true;
++    metrics->pipeline_ms = get_time_ms() - start;
++    metrics->reconstruction_ms = metrics->pipeline_ms - metrics->preprocessing_ms;
++    return out;
+ }
+
+ // ====================================================================
+@@ -2714,20 +2784,25 @@
+     const int source_W = curr->w, source_H = curr->h;
+     const int model_w = pme->model_w;
+     const int model_h = pme->model_h;
++    struct pme_model_geometry geometry = {0, 0, source_W, source_H};
++    if (!pme->native_depth && !pme_model_geometry(source_W, source_H, model_w, model_h, &geometry))
++        return NULL;
+     const bool needs_model_resample = source_W != model_w || source_H != model_h;
+     struct mp_image *scaled_prev = NULL, *scaled_curr = NULL;
+     struct mp_image *working_output = NULL, *out = NULL;
+     struct mp_image *work_prev = prev, *work_curr = curr;
+     const double started = started_ms;
+     *metrics = (struct pme_job_metrics){0};
++    if (pme->native_depth)
++        return compute_native_depth(ws, prev, curr, alpha, phase_pts, phase_duration, flow_prepared, metrics);
+
+     if (!pme->input_buf || !pme->output_buf)
+         goto done;
+     if (needs_model_resample) {
+         if (!ws->model_input_sws || !ws->source_output_sws)
+             goto done;
+-        scaled_prev = pme_scale_image(ws->model_input_sws, prev, model_w, model_h);
+-        scaled_curr = pme_scale_image(ws->model_input_sws, curr, model_w, model_h);
++        scaled_prev = pme_fit_model(ws->model_input_sws, prev, model_w, model_h, &geometry);
++        scaled_curr = pme_fit_model(ws->model_input_sws, curr, model_w, model_h, &geometry);
+         if (!scaled_prev || !scaled_curr)
+             goto done;
+         work_prev = scaled_prev;
+@@ -2752,7 +2827,7 @@
+         if (p->vk_mutex_initialized)
+             pthread_mutex_lock(&p->vk_mutex);
+         const double flow_started = get_time_ms();
+-        zoh_fill_scaled(mvs, n_mvs, ws->flow_x, ws->flow_y, H, W, source_H, source_W);
++        zoh_fill_scaled(mvs, n_mvs, ws->flow_x, ws->flow_y, H, W, source_H, source_W, &geometry);
+         int dH, dW;
+         downsample(ws->flow_x, p->vk.sm_fx_a_ptr, H, W, PA_DS, &dH, &dW);
+         downsample(ws->flow_y, p->vk.sm_fy_a_ptr, H, W, PA_DS, &dH, &dW);
+@@ -2797,7 +2872,7 @@
+     {
+         if (!flow_prepared) {
+             zoh_fill_scaled(mvs, n_mvs, ws->flow_x, ws->flow_y, H, W,
+-                            source_H, source_W);
++                            source_H, source_W, &geometry);
+             run_prealign_v2(ws, W, H);
+         }
+         pthread_t threads[N_THREADS - 1];
+@@ -2879,7 +2954,10 @@
+             goto done;
+         mp_image_copy_attributes(out, curr);
+         mp_image_set_size(out, source_W, source_H);
+-        if (mp_sws_scale(ws->source_output_sws, out, working_output) < 0) {
++        struct mp_image region = *working_output;
++        mp_image_crop(&region, geometry.x, geometry.y,
++                      geometry.x + geometry.width, geometry.y + geometry.height);
++        if (mp_sws_scale(ws->source_output_sws, out, &region) < 0) {
+             mp_image_unrefp(&out);
+             goto done;
+         }
+@@ -3076,7 +3154,7 @@
+         job->started_ms = get_time_ms();
+         pthread_mutex_unlock(&p->pme_worker_mutex);
+
+-        if (job->n_mvs <= 0 && job->prev && job->curr) {
++        if (!p->pme.native_depth && job->n_mvs <= 0 && job->prev && job->curr) {
+             const double estimate_started = get_time_ms();
+             job->n_mvs = pme_estimate_motion(job->prev, job->curr, &job->estimated_mvs);
+             job->mvs = job->estimated_mvs;
+@@ -3711,47 +3789,49 @@
+ // change bypasses the model and drains any pending result, so a high-energy
+ // transition is never warped into the following scene. This deliberately
+ // favors a missed interpolation over a visible cross-scene morph.
++static unsigned pme_component_u8(const uint8_t *row, int x, int bytes, int bits)
++{
++    const unsigned value = bytes == 1 ? row[x] :
++                           (unsigned)row[x * 2] | ((unsigned)row[x * 2 + 1] << 8);
++    return value >> (bits - 8);
++}
++
+ static bool frame_pair_looks_like_scene_cut(const struct mp_image *previous,
+                                              const struct mp_image *current)
+ {
+-    if (!previous || !current || previous->w != current->w ||
+-        previous->h != current->h || previous->imgfmt != IMGFMT_420P ||
+-        current->imgfmt != IMGFMT_420P || !previous->planes[0] ||
+-        !previous->planes[1] || !previous->planes[2] ||
+-        !current->planes[0] || !current->planes[1] || !current->planes[2])
++    struct mp_regular_imgfmt format;
++    if (!previous || !current || previous->w != current->w || previous->h != current->h ||
++        previous->imgfmt != current->imgfmt || !pme_native_yuv(current, &format))
+         return false;
+-
+-    const int grid_w = 32;
+-    const int grid_h = 18;
++    for (int i = 0; i < 3; i++)
++        if (!previous->planes[i] || !current->planes[i]) return false;
++    const int bytes = format.component_size;
++    const int bits = bytes * 8 + format.component_pad;
++    const int grid_w = 32, grid_h = 18;
+     int changed_samples = 0;
+     int64_t difference_sum = 0;
+-
+     for (int gy = 0; gy < grid_h; gy++) {
+-        int y = ((2 * gy + 1) * current->h) / (2 * grid_h);
+-        int cy = y / 2;
+-        const uint8_t *prev_y = previous->planes[0] + y * previous->stride[0];
+-        const uint8_t *curr_y = current->planes[0] + y * current->stride[0];
+-        const uint8_t *prev_u = previous->planes[1] + cy * previous->stride[1];
+-        const uint8_t *curr_u = current->planes[1] + cy * current->stride[1];
+-        const uint8_t *prev_v = previous->planes[2] + cy * previous->stride[2];
+-        const uint8_t *curr_v = current->planes[2] + cy * current->stride[2];
+-
++        const int y = ((2 * gy + 1) * current->h) / (2 * grid_h);
++        const int cy = y >> format.chroma_ys;
++        const uint8_t *prev_y = previous->planes[0] + (size_t)y * previous->stride[0];
++        const uint8_t *curr_y = current->planes[0] + (size_t)y * current->stride[0];
++        const uint8_t *prev_u = previous->planes[1] + (size_t)cy * previous->stride[1];
++        const uint8_t *curr_u = current->planes[1] + (size_t)cy * current->stride[1];
++        const uint8_t *prev_v = previous->planes[2] + (size_t)cy * previous->stride[2];
++        const uint8_t *curr_v = current->planes[2] + (size_t)cy * current->stride[2];
+         for (int gx = 0; gx < grid_w; gx++) {
+-            int x = ((2 * gx + 1) * current->w) / (2 * grid_w);
+-            int cx = x / 2;
+-            int y_diff = abs((int)prev_y[x] - (int)curr_y[x]);
+-            int u_diff = abs((int)prev_u[cx] - (int)curr_u[cx]);
+-            int v_diff = abs((int)prev_v[cx] - (int)curr_v[cx]);
+-            int diff = (2 * y_diff + u_diff + v_diff) / 4;
++            const int x = ((2 * gx + 1) * current->w) / (2 * grid_w);
++            const int cx = x >> format.chroma_xs;
++            int yd = abs((int)pme_component_u8(prev_y, x, bytes, bits) - (int)pme_component_u8(curr_y, x, bytes, bits));
++            int ud = abs((int)pme_component_u8(prev_u, cx, bytes, bits) - (int)pme_component_u8(curr_u, cx, bytes, bits));
++            int vd = abs((int)pme_component_u8(prev_v, cx, bytes, bits) - (int)pme_component_u8(curr_v, cx, bytes, bits));
++            int diff = (2 * yd + ud + vd) / 4;
+             difference_sum += diff;
+-            if (diff >= 64)
+-                changed_samples++;
+-        }
+-    }
+-
+-    const int total_samples = grid_w * grid_h;
+-    int mean_difference = (int)(difference_sum / total_samples);
+-    return mean_difference >= 44 && changed_samples * 100 >= total_samples * 68;
++            if (diff >= 64) changed_samples++;
++        }
++    }
++    const int total = grid_w * grid_h;
++    return difference_sum / total >= 44 && changed_samples * 100 >= total * 68;
+ }
+
+ static int frame_pair_supported_cadence_fps(const struct mp_image *previous,
+@@ -3855,10 +3935,10 @@
+          free_slot < 0 && !reset_draining))
+         return;
+
+-    if (!mp_pin_can_transfer_data(f->ppins[1], f->ppins[0]))
++    if (!mp_pin_can_transfer_data(f->ppins[1], p->in_pin))
+         return;
+
+-    struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
++    struct mp_frame frame = mp_pin_out_read(p->in_pin);
+     if (mp_frame_is_signaling(frame)) {
+         publish_display_phase_feedback(p, false, 0);
+         reset_source_cadence(p, PME_SOURCE_CADENCE_UNKNOWN);
+@@ -3899,12 +3979,19 @@
+         return;
+     }
+     const int w = mpi->w, h = mpi->h;
++    struct mp_regular_imgfmt native_format;
++    const bool native_shape = p->opts->engine == PME_ENGINE_VECTORS && p->opts->full_resolution &&
++                              w >= 64 && h >= 64 && w <= 4096 && h <= 2160 &&
++                              pme_native_yuv(mpi, &native_format);
+     const bool vectors_shape = p->opts->engine == PME_ENGINE_VECTORS &&
+                                w % 2 == 0 && h % 2 == 0 && w >= 256 && h >= 144 &&
+                                w <= 1920 && h <= 1088;
+-    const bool supported = (vectors_shape ||
+-                            (w == 1280 && h == 720) || (w == 1920 && h == 1080)) &&
+-                           mpi->imgfmt == IMGFMT_420P &&
++    const bool neural_shape = p->opts->engine == PME_ENGINE_NEURAL && p->opts->letterbox &&
++                              w >= 256 && h >= 144 && w <= 1920 && h <= 1088 &&
++                              !(w & 1) && !(h & 1);
++    const bool supported = (native_shape ||
++                            ((vectors_shape || neural_shape || (w == 1280 && h == 720) || (w == 1920 && h == 1080)) &&
++                             mpi->imgfmt == IMGFMT_420P)) &&
+                            !(mpi->fields & MP_IMGFIELD_INTERLACED);
+     if (!supported) {
+         publish_display_phase_feedback(p, false, 0);
+@@ -4080,6 +4167,7 @@
+     for (int i = 0; i < PME_SCHEDULER_CAPACITY; i++) {
+         pme_scheduler_job_clear(&p->jobs[i]);
+         free_workspace(&p->worker_contexts[i].workspace);
++        pz_motion_close(&p->worker_contexts[i].workspace.native_motion);
+     }
+     mp_image_unrefp(&p->prev);
+     vk_cleanup(&p->vk);
+@@ -4146,9 +4234,9 @@
+                     device_kind == PME_DEVICE_CPU ? "cpu" : "unknown");
+     mp_tags_set_str(tags, "active", stats.last_frame_generated ? "yes" : "no");
+ #ifdef PLEZY_HAVE_PME_VULKAN
+-    mp_tags_set_str(tags, "gpu", checked && ready && p->vk.ready ? p->vk.device_name : "cpu");
++    mp_tags_set_str(tags, "gpu", ready && p->pme.native_depth ? "OpenCL" : checked && ready && p->vk.ready ? p->vk.device_name : "cpu");
+ #else
+-    mp_tags_set_str(tags, "gpu", "cpu");
++    mp_tags_set_str(tags, "gpu", ready && p->pme.native_depth ? "OpenCL" : "cpu");
+ #endif
+     mp_tags_set_str(tags, "inference-ms", mp_tprintf(32, "%.3f", stats.last_inference_ms));
+     mp_tags_set_str(tags, "inference-p95-ms", mp_tprintf(32, "%.3f", stats.inference_p95_ms));
+@@ -4162,6 +4250,11 @@
+     mp_tags_set_str(tags, "motion-estimation-ms", mp_tprintf(32, "%.3f", stats.motion_estimation_ms));
+     mp_tags_set_str(tags, "estimated-motion-pairs", mp_tprintf(32, "%llu", stats.estimated_motion_pairs));
+     mp_tags_set_str(tags, "engine", p->opts->engine == PME_ENGINE_VECTORS ? "vectors" : "neural");
++    mp_tags_set_str(tags, "processing-width", mp_tprintf(32, "%d", ready ? p->pme.model_w : 0));
++    mp_tags_set_str(tags, "processing-height", mp_tprintf(32, "%d", ready ? p->pme.model_h : 0));
++    mp_tags_set_str(tags, "model-content-width", mp_tprintf(32, "%d", ready ? p->pme.geometry.width : 0));
++    mp_tags_set_str(tags, "model-content-height", mp_tprintf(32, "%d", ready ? p->pme.geometry.height : 0));
++    mp_tags_set_str(tags, "native-depth-output", ready && p->pme.native_depth ? "yes" : "no");
+     mp_tags_set_str(tags, "generated-frames", mp_tprintf(32, "%llu", stats.generated_frames));
+     mp_tags_set_str(tags, "source-frames", mp_tprintf(32, "%d", p->frame_count));
+     mp_tags_set_str(tags, "scene-cut-bypasses", mp_tprintf(32, "%llu", stats.scene_cut_bypasses));
+@@ -4238,6 +4331,22 @@
+     // Full-frame logging adds ~4°C thermal overhead; see paper Sec. IV-F.
+     mp_filter_add_pin(f, MP_PIN_IN, "in");
+     mp_filter_add_pin(f, MP_PIN_OUT, "out");
++    p->in_pin = f->ppins[0];
++    if (p->opts->full_resolution && p->opts->engine == PME_ENGINE_VECTORS) {
++        struct mp_autoconvert *conv = mp_autoconvert_create(f);
++        if (!conv) {
++            talloc_free(f);
++            return NULL;
++        }
++        for (int imgfmt = IMGFMT_START + 1; imgfmt < IMGFMT_END; imgfmt++) {
++            struct mp_regular_imgfmt format;
++            struct mp_image probe = {.imgfmt = imgfmt};
++            if (pme_native_yuv(&probe, &format))
++                mp_autoconvert_add_imgfmt(conv, imgfmt, 0);
++        }
++        mp_pin_connect(conv->f->pins[0], f->ppins[0]);
++        p->in_pin = conv->f->pins[1];
++    }
+
+     MP_INFO(f, "Plezy Motion Engine neural interpolation filter initialized\n");
+     return f;
+
+diff --git a/video/filter/plezy_pme/opencl_motion.h b/video/filter/plezy_pme/opencl_motion.h
+new file mode 100644
+--- /dev/null
++++ b/video/filter/plezy_pme/opencl_motion.h
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++// Optional OpenCL 1.1 motion compensation; no link-time GPU/runtime dependency.
++#pragma once
++#include <math.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#include <windows.h>
++#define PZ_CL_CALL __stdcall
++static void *pz_cl_load(const char *name) {
++    (void)name;
++    return (void *)LoadLibraryExW(L"OpenCL.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
++}
++static void *pz_cl_symbol(void *lib, const char *name) { return (void *)GetProcAddress((HMODULE)lib, name); }
++static void pz_cl_unload(void *lib) { FreeLibrary((HMODULE)lib); }
++#else
++#include <dlfcn.h>
++#define PZ_CL_CALL
++static void *pz_cl_load(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
++static void *pz_cl_symbol(void *lib, const char *name) { return dlsym(lib, name); }
++static void pz_cl_unload(void *lib) { dlclose(lib); }
++#endif
++#include "motion_kernels.h"
++
++typedef struct PzMotion {
++    int attempted, prepared, width, height, chroma_x, chroma_y, bits, bytes;
++    size_t frame_bytes, samples, capacity, flow_capacity;
++    unsigned char *host_a, *host_b, *host_out;
++    const char *provider;
++    void *library, *context, *queue, *program, *estimate, *warp, *buffers[5];
++    int (PZ_CL_CALL *platforms)(unsigned, void **, unsigned *);
++    int (PZ_CL_CALL *devices)(void *, uint64_t, unsigned, void **, unsigned *);
++    void *(PZ_CL_CALL *create_context)(const intptr_t *, unsigned, void *const *, void *, void *, int *);
++    void *(PZ_CL_CALL *create_queue)(void *, void *, uint64_t, int *);
++    void *(PZ_CL_CALL *create_program)(void *, unsigned, const char **, const size_t *, int *);
++    int (PZ_CL_CALL *build_program)(void *, unsigned, void *const *, const char *, void *, void *);
++    void *(PZ_CL_CALL *create_kernel)(void *, const char *, int *);
++    void *(PZ_CL_CALL *create_buffer)(void *, uint64_t, size_t, void *, int *);
++    int (PZ_CL_CALL *set_arg)(void *, unsigned, size_t, const void *);
++    int (PZ_CL_CALL *write)(void *, void *, unsigned, size_t, size_t, const void *, unsigned, void *const *, void **);
++    int (PZ_CL_CALL *read)(void *, void *, unsigned, size_t, size_t, void *, unsigned, void *const *, void **);
++    int (PZ_CL_CALL *enqueue)(void *, void *, unsigned, const size_t *, const size_t *, const size_t *, unsigned, void *const *, void **);
++    int (PZ_CL_CALL *finish)(void *);
++    int (PZ_CL_CALL *release_buffer)(void *);
++    int (PZ_CL_CALL *release_kernel)(void *);
++    int (PZ_CL_CALL *release_program)(void *);
++    int (PZ_CL_CALL *release_queue)(void *);
++    int (PZ_CL_CALL *release_context)(void *);
++} PzMotion;
++
++static void pz_motion_close(PzMotion *m) {
++    if (m->queue && m->finish) m->finish(m->queue);
++    for (int i = 0; i < 5; i++) if (m->buffers[i]) m->release_buffer(m->buffers[i]);
++    if (m->estimate) m->release_kernel(m->estimate);
++    if (m->warp) m->release_kernel(m->warp);
++    if (m->program) m->release_program(m->program);
++    if (m->queue) m->release_queue(m->queue);
++    if (m->context) m->release_context(m->context);
++    if (m->library) pz_cl_unload(m->library);
++    free(m->host_a); free(m->host_b); free(m->host_out);
++    memset(m, 0, sizeof(*m));
++    m->attempted = 1;
++}
++
++static int pz_motion_open(PzMotion *m, int allow_cpu) {
++    if (m->warp) return 1;
++    if (m->attempted) return 0;
++    m->attempted = 1;
++    const char *libraries[] = {"libOpenCL.so.1", "libOpenCL.so", "libmali.so"};
++    for (unsigned library = 0; library < sizeof(libraries) / sizeof(libraries[0]); library++) {
++        m->library = pz_cl_load(libraries[library]);
++        if (!m->library) continue;
++#define PZ_LOAD(field, name) do { *(void **)(&m->field) = pz_cl_symbol(m->library, name); if (!m->field) goto next_library; } while (0)
++        PZ_LOAD(platforms, "clGetPlatformIDs"); PZ_LOAD(devices, "clGetDeviceIDs");
++        PZ_LOAD(create_context, "clCreateContext"); PZ_LOAD(create_queue, "clCreateCommandQueue");
++        PZ_LOAD(create_program, "clCreateProgramWithSource"); PZ_LOAD(build_program, "clBuildProgram");
++        PZ_LOAD(create_kernel, "clCreateKernel"); PZ_LOAD(create_buffer, "clCreateBuffer");
++        PZ_LOAD(set_arg, "clSetKernelArg"); PZ_LOAD(write, "clEnqueueWriteBuffer");
++        PZ_LOAD(read, "clEnqueueReadBuffer"); PZ_LOAD(enqueue, "clEnqueueNDRangeKernel");
++        PZ_LOAD(finish, "clFinish"); PZ_LOAD(release_buffer, "clReleaseMemObject");
++        PZ_LOAD(release_kernel, "clReleaseKernel"); PZ_LOAD(release_program, "clReleaseProgram");
++        PZ_LOAD(release_queue, "clReleaseCommandQueue"); PZ_LOAD(release_context, "clReleaseContext");
++#undef PZ_LOAD
++        void *platforms[16]; unsigned count = 0;
++        if (m->platforms(16, platforms, &count)) goto next_library;
++        if (count > 16) count = 16;
++        for (unsigned p = 0; p < count; p++) {
++            void *devices[16]; unsigned count_devices = 0;
++            // CPU is solely for reproducible qualification. Production never
++            // labels a CPU OpenCL device as hardware acceleration.
++            uint64_t kind = 4u | 8u | (allow_cpu ? 2u : 0u);
++            if (m->devices(platforms[p], kind, 16, devices, &count_devices)) continue;
++            if (count_devices > 16) count_devices = 16;
++            for (unsigned d = 0; d < count_devices; d++) {
++                m->context = m->create_context(NULL, 1, &devices[d], NULL, NULL, NULL);
++                if (!m->context) continue;
++                m->queue = m->create_queue(m->context, devices[d], 0, NULL);
++                const char *source = pz_motion_kernel_source;
++                m->program = m->create_program(m->context, 1, &source, NULL, NULL);
++                if (m->queue && m->program && !m->build_program(m->program, 1, &devices[d], "-cl-std=CL1.1", NULL, NULL)) {
++                    m->estimate = m->create_kernel(m->program, "pz_motion_estimate", NULL);
++                    m->warp = m->create_kernel(m->program, "pz_motion_warp", NULL);
++                }
++                if (m->estimate && m->warp) {
++                    m->provider = allow_cpu ? "OpenCL qualification" : "OpenCL motion vectors";
++                    return 1;
++                }
++                if (m->estimate) m->release_kernel(m->estimate);
++                if (m->warp) m->release_kernel(m->warp);
++                if (m->program) m->release_program(m->program);
++                if (m->queue) m->release_queue(m->queue);
++                m->release_context(m->context);
++                m->estimate = m->warp = m->program = m->queue = m->context = NULL;
++            }
++        }
++next_library:
++        pz_cl_unload(m->library); m->library = NULL;
++#ifdef _WIN32
++        break;
++#endif
++    }
++    return 0;
++}
++
++static int pz_motion_dimensions(int w, int h, int chroma_x, int chroma_y, int bits) {
++    return w >= 64 && h >= 64 && w <= 4096 && h <= 2160 &&
++           chroma_x >= 0 && chroma_x <= 1 && chroma_y >= 0 && chroma_y <= 1 &&
++           bits >= 8 && bits <= 16;
++}
++static int pz_motion_plane_valid(const unsigned char *data, int stride, int width, int height, int bytes) {
++    return data && stride > 0 && width > 0 && height > 0 && stride >= width * bytes &&
++           (size_t)stride <= SIZE_MAX / (size_t)height;
++}
++static int pz_motion_pack(unsigned char *dst, const unsigned char *const planes[3],
++                           const int strides[3], int w, int h, int chroma_x, int chroma_y, int bytes) {
++    size_t offset = 0;
++    for (int p = 0; p < 3; p++) {
++        int pw = p ? (w + (1 << chroma_x) - 1) >> chroma_x : w;
++        int ph = p ? (h + (1 << chroma_y) - 1) >> chroma_y : h;
++        if (!pz_motion_plane_valid(planes[p], strides[p], pw, ph, bytes)) return 0;
++        for (int y = 0; y < ph; y++) {
++            memcpy(dst + offset, planes[p] + (size_t)y * strides[p], (size_t)pw * bytes);
++            offset += (size_t)pw * bytes;
++        }
++    }
++    return 1;
++}
++
++// Prepare once per decoded frame pair, retain GPU-resident source pixels and
++// both motion fields across all generated display phases.
++static int pz_motion_prepare(PzMotion *m, const unsigned char *const a[3], const int as[3],
++                              const unsigned char *const b[3], const int bs[3], int w, int h,
++                              int chroma_x, int chroma_y, int bits) {
++    m->prepared = 0;
++    if (!pz_motion_dimensions(w, h, chroma_x, chroma_y, bits) || !pz_motion_open(m, 0)) return 0;
++    int bytes = bits > 8 ? 2 : 1;
++    size_t cw = (size_t)(w + (1 << chroma_x) - 1) >> chroma_x;
++    size_t ch = (size_t)(h + (1 << chroma_y) - 1) >> chroma_y;
++    size_t samples = (size_t)w * h + 2 * cw * ch, frame_bytes = samples * bytes;
++    size_t flow_bytes = (size_t)((w + 31) / 32) * ((h + 31) / 32) * 3 * sizeof(float);
++    if (frame_bytes > m->capacity || flow_bytes > m->flow_capacity) {
++        if (m->queue) m->finish(m->queue);
++        for (int i = 0; i < 5; i++) {
++            if (m->buffers[i]) m->release_buffer(m->buffers[i]);
++            m->buffers[i] = m->create_buffer(m->context, 1, i < 3 ? frame_bytes : flow_bytes, NULL, NULL);
++            if (!m->buffers[i]) goto fail;
++        }
++        free(m->host_a); free(m->host_b); free(m->host_out);
++        m->host_a = (unsigned char *)malloc(frame_bytes);
++        m->host_b = (unsigned char *)malloc(frame_bytes);
++        m->host_out = (unsigned char *)malloc(frame_bytes);
++        if (!m->host_a || !m->host_b || !m->host_out) goto fail;
++        m->capacity = frame_bytes; m->flow_capacity = flow_bytes;
++    }
++    if (!pz_motion_pack(m->host_a, a, as, w, h, chroma_x, chroma_y, bytes) ||
++        !pz_motion_pack(m->host_b, b, bs, w, h, chroma_x, chroma_y, bytes)) return 0;
++    // Blocking uploads let callers retire their source references on return.
++    if (m->write(m->queue, m->buffers[0], 1, 0, frame_bytes, m->host_a, 0, NULL, NULL) ||
++        m->write(m->queue, m->buffers[1], 1, 0, frame_bytes, m->host_b, 0, NULL, NULL)) goto fail;
++    void *args[] = {m->buffers[0], m->buffers[1], m->buffers[3], m->buffers[4]};
++    for (unsigned i = 0; i < 4; i++) if (m->set_arg(m->estimate, i, sizeof(void *), &args[i])) goto fail;
++    int numbers[] = {w, h, bytes, bits};
++    for (unsigned i = 0; i < 4; i++) if (m->set_arg(m->estimate, i + 4, sizeof(int), &numbers[i])) goto fail;
++    size_t work = flow_bytes / (3 * sizeof(float));
++    if (m->enqueue(m->queue, m->estimate, 1, NULL, &work, NULL, 0, NULL, NULL)) goto fail;
++    m->width = w; m->height = h; m->chroma_x = chroma_x; m->chroma_y = chroma_y;
++    m->bits = bits; m->bytes = bytes; m->samples = samples; m->frame_bytes = frame_bytes;
++    m->prepared = 1;
++    return 1;
++fail:
++    pz_motion_close(m);
++    return 0;
++}
++
++static int pz_motion_render(PzMotion *m, unsigned char *const output[3], const int strides[3], float alpha) {
++    if (!m->prepared || !isfinite(alpha) || alpha < 0 || alpha > 1) return 0;
++    for (int p = 0; p < 3; p++) {
++        int w = p ? (m->width + (1 << m->chroma_x) - 1) >> m->chroma_x : m->width;
++        int h = p ? (m->height + (1 << m->chroma_y) - 1) >> m->chroma_y : m->height;
++        if (!pz_motion_plane_valid(output[p], strides[p], w, h, m->bytes)) return 0;
++    }
++    for (unsigned i = 0; i < 5; i++) if (m->set_arg(m->warp, i, sizeof(void *), &m->buffers[i])) goto fail;
++    int numbers[] = {m->width, m->height, m->chroma_x, m->chroma_y, m->bytes, m->bits};
++    for (unsigned i = 0; i < 6; i++) if (m->set_arg(m->warp, i + 5, sizeof(int), &numbers[i])) goto fail;
++    if (m->set_arg(m->warp, 11, sizeof(float), &alpha) ||
++        m->enqueue(m->queue, m->warp, 1, NULL, &m->samples, NULL, 0, NULL, NULL) ||
++        m->read(m->queue, m->buffers[2], 1, 0, m->frame_bytes, m->host_out, 0, NULL, NULL)) goto fail;
++    size_t offset = 0;
++    for (int p = 0; p < 3; p++) {
++        int w = p ? (m->width + (1 << m->chroma_x) - 1) >> m->chroma_x : m->width;
++        int h = p ? (m->height + (1 << m->chroma_y) - 1) >> m->chroma_y : m->height;
++        for (int y = 0; y < h; y++) {
++            memcpy(output[p] + (size_t)y * strides[p], m->host_out + offset, (size_t)w * m->bytes);
++            offset += (size_t)w * m->bytes;
++        }
++    }
++    return 1;
++fail:
++    pz_motion_close(m);
++    return 0;
++}
+
+diff --git a/video/filter/plezy_pme/motion_kernels.h b/video/filter/plezy_pme/motion_kernels.h
+new file mode 100644
+--- /dev/null
++++ b/video/filter/plezy_pme/motion_kernels.h
+@@ -0,0 +1,139 @@
++// Generated from motion_kernels.cl by scripts/motion/embed_motion_kernels.py.
++#pragma once
++static const char pz_motion_kernel_source[] =
++"// SPDX-License-Identifier: LGPL-2.1-or-later\n"
++"// Full-resolution, native-depth YUV motion compensation. Only motion search\n"
++"// uses a block grid; output pixels are sampled from the original frames.\n"
++"#ifdef PZ_MOTION_HOST_TEST\n"
++"#include <math.h>\n"
++"#define __global\n"
++"#define __kernel\n"
++"#define PZ_SQRT sqrtf\n"
++"#define PZ_INLINE static\n"
++"#else\n"
++"#define PZ_SQRT sqrt\n"
++"#define PZ_INLINE\n"
++"#endif\n"
++"\n"
++"typedef struct PzFlow { float x, y, error; } PzFlow;\n"
++"PZ_INLINE int pz_clampi(int value, int lo, int hi) { return value < lo ? lo : value > hi ? hi : value; }\n"
++"PZ_INLINE float pz_clampf(float value, float lo, float hi) { return value < lo ? lo : value > hi ? hi : value; }\n"
++"PZ_INLINE float pz_abs(float value) { return value < 0 ? -value : value; }\n"
++"PZ_INLINE unsigned pz_read(__global const unsigned char *image, int index, int bytes) {\n"
++"    return bytes == 1 ? image[index] : (unsigned)image[index * 2] | ((unsigned)image[index * 2 + 1] << 8);\n"
++"}\n"
++"PZ_INLINE float pz_sample(__global const unsigned char *image, int offset, int w, int h,\n"
++"                       int bytes, float x, float y) {\n"
++"    x = pz_clampf(x, 0.0f, (float)(w - 1));\n"
++"    y = pz_clampf(y, 0.0f, (float)(h - 1));\n"
++"    int ix = (int)x, iy = (int)y;\n"
++"    int nx = pz_clampi(ix + 1, 0, w - 1), ny = pz_clampi(iy + 1, 0, h - 1);\n"
++"    float fx = x - ix, fy = y - iy;\n"
++"    float a = pz_read(image, offset + iy * w + ix, bytes);\n"
++"    float b = pz_read(image, offset + iy * w + nx, bytes);\n"
++"    float c = pz_read(image, offset + ny * w + ix, bytes);\n"
++"    float d = pz_read(image, offset + ny * w + nx, bytes);\n"
++"    return (a + (b - a) * fx) * (1.0f - fy) + (c + (d - c) * fx) * fy;\n"
++"}\n"
++"PZ_INLINE float pz_cost(__global const unsigned char *a, __global const unsigned char *b,\n"
++"                     int width, int height, int bytes, int bits, int bx, int by, int dx, int dy) {\n"
++"    float sum = 0;\n"
++"    // A 4x4 sparse sample within the 32x32 block keeps search independent of\n"
++"    // source area. The final warp never uses these reduced samples as pixels.\n"
++"    for (int sy = 0; sy < 4; sy++) {\n"
++"        int y = pz_clampi(by * 32 + sy * 8 + 4, 0, height - 1);\n"
++"        for (int sx = 0; sx < 4; sx++) {\n"
++"            int x = pz_clampi(bx * 32 + sx * 8 + 4, 0, width - 1);\n"
++"            int rx = x + dx, ry = y + dy;\n"
++"            if (rx < 0 || ry < 0 || rx >= width || ry >= height) return 1.0e20f;\n"
++"            float av = pz_read(a, y * width + x, bytes);\n"
++"            float bv = pz_read(b, ry * width + rx, bytes);\n"
++"            sum += pz_abs(av - bv) / (float)(1u << (bits - 8));\n"
++"        }\n"
++"    }\n"
++"    return sum / 16.0f + 0.025f * (pz_abs((float)dx) + pz_abs((float)dy));\n"
++"}\n"
++"PZ_INLINE PzFlow pz_find(__global const unsigned char *a, __global const unsigned char *b,\n"
++"                       int width, int height, int bytes, int bits, int bx, int by) {\n"
++"    int dx = 0, dy = 0;\n"
++"    float best = pz_cost(a, b, width, height, bytes, bits, bx, by, 0, 0);\n"
++"    // A complete coarse search avoids the local minima of a single diamond\n"
++"    // walk (periodic textures and camera pans otherwise stall at zero motion).\n"
++"    for (int ty = -64; ty <= 64; ty += 8) {\n"
++"        for (int tx = -64; tx <= 64; tx += 8) {\n"
++"            float cost = pz_cost(a, b, width, height, bytes, bits, bx, by, tx, ty);\n"
++"            if (cost < best) { best = cost; dx = tx; dy = ty; }\n"
++"        }\n"
++"    }\n"
++"    for (int step = 4; step >= 1; step /= 2) {\n"
++"        int cx = dx, cy = dy;\n"
++"        for (int sy = -1; sy <= 1; sy++) {\n"
++"            for (int sx = -1; sx <= 1; sx++) {\n"
++"                int tx = cx + sx * step, ty = cy + sy * step;\n"
++"                float cost = pz_cost(a, b, width, height, bytes, bits, bx, by, tx, ty);\n"
++"                if (cost < best) { best = cost; dx = tx; dy = ty; }\n"
++"            }\n"
++"        }\n"
++"    }\n"
++"    PzFlow flow = {(float)dx, (float)dy, best};\n"
++"    return flow;\n"
++"}\n"
++"__kernel void pz_motion_estimate(__global const unsigned char *a, __global const unsigned char *b,\n"
++"                                  __global PzFlow *forward, __global PzFlow *backward,\n"
++"                                  int width, int height, int bytes, int bits) {\n"
++"    int bw = (width + 31) / 32, bh = (height + 31) / 32;\n"
++"    int i = (int)get_global_id(0);\n"
++"    if (i >= bw * bh) return;\n"
++"    forward[i] = pz_find(a, b, width, height, bytes, bits, i % bw, i / bw);\n"
++"    backward[i] = pz_find(b, a, width, height, bytes, bits, i % bw, i / bw);\n"
++"}\n"
++"PZ_INLINE PzFlow pz_flow_at(__global const PzFlow *field, int bw, int bh, float x, float y) {\n"
++"    // Bilinear flow removes hard 32-pixel block boundaries in the warp.\n"
++"    float gx = pz_clampf(x / 32.0f - 0.5f, 0, (float)(bw - 1));\n"
++"    float gy = pz_clampf(y / 32.0f - 0.5f, 0, (float)(bh - 1));\n"
++"    int ix = (int)gx, iy = (int)gy;\n"
++"    int nx = pz_clampi(ix + 1, 0, bw - 1), ny = pz_clampi(iy + 1, 0, bh - 1);\n"
++"    float fx = gx - ix, fy = gy - iy;\n"
++"    PzFlow a = field[iy * bw + ix], b = field[iy * bw + nx];\n"
++"    PzFlow c = field[ny * bw + ix], d = field[ny * bw + nx];\n"
++"    PzFlow out;\n"
++"    out.x = (a.x + (b.x - a.x) * fx) * (1 - fy) + (c.x + (d.x - c.x) * fx) * fy;\n"
++"    out.y = (a.y + (b.y - a.y) * fx) * (1 - fy) + (c.y + (d.y - c.y) * fx) * fy;\n"
++"    out.error = (a.error + (b.error - a.error) * fx) * (1 - fy) + (c.error + (d.error - c.error) * fx) * fy;\n"
++"    return out;\n"
++"}\n"
++"__kernel void pz_motion_warp(__global const unsigned char *a, __global const unsigned char *b,\n"
++"                             __global unsigned char *output, __global const PzFlow *forward,\n"
++"                             __global const PzFlow *backward, int width, int height,\n"
++"                             int chroma_x, int chroma_y, int bytes, int bits, float alpha) {\n"
++"    int i = (int)get_global_id(0), luma = width * height;\n"
++"    int cw = (width + (1 << chroma_x) - 1) >> chroma_x;\n"
++"    int ch = (height + (1 << chroma_y) - 1) >> chroma_y;\n"
++"    int chroma = cw * ch;\n"
++"    if (i >= luma + 2 * chroma) return;\n"
++"    int plane = i < luma ? 0 : i < luma + chroma ? 1 : 2;\n"
++"    int offset = plane == 0 ? 0 : luma + (plane - 1) * chroma;\n"
++"    int w = plane ? cw : width, h = plane ? ch : height;\n"
++"    int x = (i - offset) % w, y = (i - offset) / w;\n"
++"    float sx = plane ? (float)(1 << chroma_x) : 1.0f;\n"
++"    float sy = plane ? (float)(1 << chroma_y) : 1.0f;\n"
++"    int bw = (width + 31) / 32, bh = (height + 31) / 32;\n"
++"    PzFlow f = pz_flow_at(forward, bw, bh, x * sx, y * sy);\n"
++"    PzFlow r = pz_flow_at(backward, bw, bh, x * sx, y * sy);\n"
++"    float ax = x - alpha * f.x / sx, ay = y - alpha * f.y / sy;\n"
++"    float bx = x - (1 - alpha) * r.x / sx, by = y - (1 - alpha) * r.y / sy;\n"
++"    float av = pz_sample(a, offset, w, h, bytes, ax, ay);\n"
++"    float bv = pz_sample(b, offset, w, h, bytes, bx, by);\n"
++"    // Occlusion/poor matches use the nearer original source. Never invent a\n"
++"    // confident warp across incompatible motion fields.\n"
++"    float disagreement = pz_abs(f.x + r.x) + pz_abs(f.y + r.y);\n"
++"    float value;\n"
++"    if (disagreement > 8.0f || f.error > 40.0f || r.error > 40.0f)\n"
++"        value = alpha < 0.5f ? pz_read(a, i, bytes) : pz_read(b, i, bytes);\n"
++"    else\n"
++"        value = av * (1 - alpha) + bv * alpha;\n"
++"    unsigned result = (unsigned)pz_clampf(value + 0.5f, 0.0f, (float)((1u << bits) - 1u));\n"
++"    if (bytes == 1) output[i] = (unsigned char)result;\n"
++"    else { output[i * 2] = (unsigned char)result; output[i * 2 + 1] = (unsigned char)(result >> 8); }\n"
++"}\n"
++;
+
+diff --git a/video/filter/plezy_pme/motion_kernels.cl b/video/filter/plezy_pme/motion_kernels.cl
+new file mode 100644
+--- /dev/null
++++ b/video/filter/plezy_pme/motion_kernels.cl
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++// Full-resolution, native-depth YUV motion compensation. Only motion search
++// uses a block grid; output pixels are sampled from the original frames.
++#ifdef PZ_MOTION_HOST_TEST
++#include <math.h>
++#define __global
++#define __kernel
++#define PZ_SQRT sqrtf
++#define PZ_INLINE static
++#else
++#define PZ_SQRT sqrt
++#define PZ_INLINE
++#endif
++
++typedef struct PzFlow { float x, y, error; } PzFlow;
++PZ_INLINE int pz_clampi(int value, int lo, int hi) { return value < lo ? lo : value > hi ? hi : value; }
++PZ_INLINE float pz_clampf(float value, float lo, float hi) { return value < lo ? lo : value > hi ? hi : value; }
++PZ_INLINE float pz_abs(float value) { return value < 0 ? -value : value; }
++PZ_INLINE unsigned pz_read(__global const unsigned char *image, int index, int bytes) {
++    return bytes == 1 ? image[index] : (unsigned)image[index * 2] | ((unsigned)image[index * 2 + 1] << 8);
++}
++PZ_INLINE float pz_sample(__global const unsigned char *image, int offset, int w, int h,
++                       int bytes, float x, float y) {
++    x = pz_clampf(x, 0.0f, (float)(w - 1));
++    y = pz_clampf(y, 0.0f, (float)(h - 1));
++    int ix = (int)x, iy = (int)y;
++    int nx = pz_clampi(ix + 1, 0, w - 1), ny = pz_clampi(iy + 1, 0, h - 1);
++    float fx = x - ix, fy = y - iy;
++    float a = pz_read(image, offset + iy * w + ix, bytes);
++    float b = pz_read(image, offset + iy * w + nx, bytes);
++    float c = pz_read(image, offset + ny * w + ix, bytes);
++    float d = pz_read(image, offset + ny * w + nx, bytes);
++    return (a + (b - a) * fx) * (1.0f - fy) + (c + (d - c) * fx) * fy;
++}
++PZ_INLINE float pz_cost(__global const unsigned char *a, __global const unsigned char *b,
++                     int width, int height, int bytes, int bits, int bx, int by, int dx, int dy) {
++    float sum = 0;
++    // A 4x4 sparse sample within the 32x32 block keeps search independent of
++    // source area. The final warp never uses these reduced samples as pixels.
++    for (int sy = 0; sy < 4; sy++) {
++        int y = pz_clampi(by * 32 + sy * 8 + 4, 0, height - 1);
++        for (int sx = 0; sx < 4; sx++) {
++            int x = pz_clampi(bx * 32 + sx * 8 + 4, 0, width - 1);
++            int rx = x + dx, ry = y + dy;
++            if (rx < 0 || ry < 0 || rx >= width || ry >= height) return 1.0e20f;
++            float av = pz_read(a, y * width + x, bytes);
++            float bv = pz_read(b, ry * width + rx, bytes);
++            sum += pz_abs(av - bv) / (float)(1u << (bits - 8));
++        }
++    }
++    return sum / 16.0f + 0.025f * (pz_abs((float)dx) + pz_abs((float)dy));
++}
++PZ_INLINE PzFlow pz_find(__global const unsigned char *a, __global const unsigned char *b,
++                       int width, int height, int bytes, int bits, int bx, int by) {
++    int dx = 0, dy = 0;
++    float best = pz_cost(a, b, width, height, bytes, bits, bx, by, 0, 0);
++    // A complete coarse search avoids the local minima of a single diamond
++    // walk (periodic textures and camera pans otherwise stall at zero motion).
++    for (int ty = -64; ty <= 64; ty += 8) {
++        for (int tx = -64; tx <= 64; tx += 8) {
++            float cost = pz_cost(a, b, width, height, bytes, bits, bx, by, tx, ty);
++            if (cost < best) { best = cost; dx = tx; dy = ty; }
++        }
++    }
++    for (int step = 4; step >= 1; step /= 2) {
++        int cx = dx, cy = dy;
++        for (int sy = -1; sy <= 1; sy++) {
++            for (int sx = -1; sx <= 1; sx++) {
++                int tx = cx + sx * step, ty = cy + sy * step;
++                float cost = pz_cost(a, b, width, height, bytes, bits, bx, by, tx, ty);
++                if (cost < best) { best = cost; dx = tx; dy = ty; }
++            }
++        }
++    }
++    PzFlow flow = {(float)dx, (float)dy, best};
++    return flow;
++}
++__kernel void pz_motion_estimate(__global const unsigned char *a, __global const unsigned char *b,
++                                  __global PzFlow *forward, __global PzFlow *backward,
++                                  int width, int height, int bytes, int bits) {
++    int bw = (width + 31) / 32, bh = (height + 31) / 32;
++    int i = (int)get_global_id(0);
++    if (i >= bw * bh) return;
++    forward[i] = pz_find(a, b, width, height, bytes, bits, i % bw, i / bw);
++    backward[i] = pz_find(b, a, width, height, bytes, bits, i % bw, i / bw);
++}
++PZ_INLINE PzFlow pz_flow_at(__global const PzFlow *field, int bw, int bh, float x, float y) {
++    // Bilinear flow removes hard 32-pixel block boundaries in the warp.
++    float gx = pz_clampf(x / 32.0f - 0.5f, 0, (float)(bw - 1));
++    float gy = pz_clampf(y / 32.0f - 0.5f, 0, (float)(bh - 1));
++    int ix = (int)gx, iy = (int)gy;
++    int nx = pz_clampi(ix + 1, 0, bw - 1), ny = pz_clampi(iy + 1, 0, bh - 1);
++    float fx = gx - ix, fy = gy - iy;
++    PzFlow a = field[iy * bw + ix], b = field[iy * bw + nx];
++    PzFlow c = field[ny * bw + ix], d = field[ny * bw + nx];
++    PzFlow out;
++    out.x = (a.x + (b.x - a.x) * fx) * (1 - fy) + (c.x + (d.x - c.x) * fx) * fy;
++    out.y = (a.y + (b.y - a.y) * fx) * (1 - fy) + (c.y + (d.y - c.y) * fx) * fy;
++    out.error = (a.error + (b.error - a.error) * fx) * (1 - fy) + (c.error + (d.error - c.error) * fx) * fy;
++    return out;
++}
++__kernel void pz_motion_warp(__global const unsigned char *a, __global const unsigned char *b,
++                             __global unsigned char *output, __global const PzFlow *forward,
++                             __global const PzFlow *backward, int width, int height,
++                             int chroma_x, int chroma_y, int bytes, int bits, float alpha) {
++    int i = (int)get_global_id(0), luma = width * height;
++    int cw = (width + (1 << chroma_x) - 1) >> chroma_x;
++    int ch = (height + (1 << chroma_y) - 1) >> chroma_y;
++    int chroma = cw * ch;
++    if (i >= luma + 2 * chroma) return;
++    int plane = i < luma ? 0 : i < luma + chroma ? 1 : 2;
++    int offset = plane == 0 ? 0 : luma + (plane - 1) * chroma;
++    int w = plane ? cw : width, h = plane ? ch : height;
++    int x = (i - offset) % w, y = (i - offset) / w;
++    float sx = plane ? (float)(1 << chroma_x) : 1.0f;
++    float sy = plane ? (float)(1 << chroma_y) : 1.0f;
++    int bw = (width + 31) / 32, bh = (height + 31) / 32;
++    PzFlow f = pz_flow_at(forward, bw, bh, x * sx, y * sy);
++    PzFlow r = pz_flow_at(backward, bw, bh, x * sx, y * sy);
++    float ax = x - alpha * f.x / sx, ay = y - alpha * f.y / sy;
++    float bx = x - (1 - alpha) * r.x / sx, by = y - (1 - alpha) * r.y / sy;
++    float av = pz_sample(a, offset, w, h, bytes, ax, ay);
++    float bv = pz_sample(b, offset, w, h, bytes, bx, by);
++    // Occlusion/poor matches use the nearer original source. Never invent a
++    // confident warp across incompatible motion fields.
++    float disagreement = pz_abs(f.x + r.x) + pz_abs(f.y + r.y);
++    float value;
++    if (disagreement > 8.0f || f.error > 40.0f || r.error > 40.0f)
++        value = alpha < 0.5f ? pz_read(a, i, bytes) : pz_read(b, i, bytes);
++    else
++        value = av * (1 - alpha) + bv * alpha;
++    unsigned result = (unsigned)pz_clampf(value + 0.5f, 0.0f, (float)((1u << bits) - 1u));
++    if (bytes == 1) output[i] = (unsigned char)result;
++    else { output[i * 2] = (unsigned char)result; output[i * 2 + 1] = (unsigned char)(result >> 8); }
++}
+
+diff --git a/video/filter/plezy_pme/model_geometry.h b/video/filter/plezy_pme/model_geometry.h
+new file mode 100644
+--- /dev/null
++++ b/video/filter/plezy_pme/model_geometry.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Geometry shared by tensor input, motion vectors and output reconstruction.
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++struct pme_model_geometry { int x, y, width, height; };
++static inline bool pme_model_geometry(int source_w, int source_h, int model_w, int model_h,
++                                      struct pme_model_geometry *out)
++{
++    if (!out || source_w < 64 || source_h < 64 || source_w > 4096 || source_h > 2160 ||
++        model_w < 64 || model_h < 64 || model_w > 4096 || model_h > 2160 ||
++        (source_w | source_h | model_w | model_h) & 1)
++        return false;
++    int width = model_w, height = model_h;
++    if ((int64_t)source_w * model_h >= (int64_t)source_h * model_w)
++        height = ((int64_t)source_h * model_w / source_w) & ~1;
++    else
++        width = ((int64_t)source_w * model_h / source_h) & ~1;
++    if (width < 2 || height < 2 || (int64_t)source_w > (int64_t)width * 4 ||
++        (int64_t)source_h > (int64_t)height * 4 || source_w * 8 < width || source_h * 8 < height)
++        return false;
++    *out = (struct pme_model_geometry){((model_w - width) / 2) & ~1,
++                                       ((model_h - height) / 2) & ~1, width, height};
++    return true;
++}

@@ -27,3 +27,4 @@
 0178-desktop-pme-source-cadence-telemetry.patch
 0179-desktop-pme-prefer-rx7900-vulkan-compute.patch
 0180-desktop-pme-motion-vector-engine.patch
+0181-desktop-pme-native-depth-uhd.patch
