@@ -318,6 +318,7 @@ apple = job_section(PUBLISH, "build-apple")
 assert 'runs-on: xcode-27' in apple
 apple_publish = job_section(PUBLISH, "publish-apple")
 assert "runs-on: xcode-27" in apple_publish
+assert '"group":"private-apple-builds"' not in apple_publish
 assert "needs: [plan, build-apple, build-linux-arm64, tests]" in apple_publish
 assert (
     "- name: Verify the real AVFoundation shader implementation in every slice\n"
@@ -325,6 +326,7 @@ assert (
 ) in apple_publish
 assert "max-parallel: 6" in apple, "independent Apple platform builds must run in parallel"
 assert '"group":"private-apple-builds"' not in apple
+assert "options: [hosted]" in PUBLISH
 assert "Install Apple build tools on the hosted runner" in apple
 assert "        timeout-minutes: 60\n" in named_step(
     apple, "Build GPL version (${{ matrix.name }})"

@@ -41,10 +41,10 @@ on:
         options: [public, private]
         default: public
       apple_runner_pool:
-        description: Hosted xcode-27 or the private Apple Mac for the Apple build and publish jobs
+        description: Hosted xcode-27 for unsigned Apple build and publish jobs
         required: false
         type: choice
-        options: [hosted, private]
+        options: [hosted]
         default: hosted
 
 # Two runs must never interleave asset uploads or commits to main, and a
@@ -423,7 +423,7 @@ jobs:
       )
     permissions:
       contents: read
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner_pool == 'private' && fromJSON('{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64"]}') || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
@@ -579,7 +579,7 @@ jobs:
       )
     permissions:
       contents: write
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_runner_pool == 'private' && fromJSON('{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64"]}') || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 30
     env:
       PATH: /opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
