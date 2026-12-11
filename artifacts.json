@@ -480,13 +480,13 @@
       "assetBase": "https://github.com/snapetech-org/mpv-build/releases/download/binaries-linux",
       "libraries": {
         "libmpv-linux": {
-          "key": "d169397d6923",
+          "key": "6f53952b5bea",
           "prebuilt": {
             "aarch64": {
-              "asset": "libmpv-linux-d169397d6923-aarch64.tar.zst",
+              "asset": "libmpv-linux-6f53952b5bea-aarch64.tar.zst",
               "capabilities": {
                 "appleSlices": [],
-                "artifactSha256": "41e936facf4d90ee77baa77407b79566bd5e041cbb8c97857e9534477461e299",
+                "artifactSha256": "b3190a75b7781d4ed237560c672d64907c0100f20977cdf159a4b1b4279a1e1e",
                 "binaries": [
                   "lib/aarch64-linux-gnu/libmpv.so.2.6.0"
                 ],
@@ -496,7 +496,7 @@
                   ]
                 },
                 "binarySha256": {
-                  "lib/aarch64-linux-gnu/libmpv.so.2.6.0": "47d11a6b76804be07c4bc8798c328bb606f291eb80d719ecf0600eb8255d5776"
+                  "lib/aarch64-linux-gnu/libmpv.so.2.6.0": "0c3e5a9419f16a1d2e306fd1cb8be814e1a3ee486afd378f8728417acb817fda"
                 },
                 "executionQualified": false,
                 "felEngineId": "plezyng-dv-fel-v1",
@@ -519,13 +519,13 @@
                 ],
                 "symbol": "mpv_plezy_audio_tap_read_next"
               },
-              "checksum": "41e936facf4d90ee77baa77407b79566bd5e041cbb8c97857e9534477461e299"
+              "checksum": "b3190a75b7781d4ed237560c672d64907c0100f20977cdf159a4b1b4279a1e1e"
             },
             "x86_64": {
-              "asset": "libmpv-linux-d169397d6923-x86_64.tar.zst",
+              "asset": "libmpv-linux-6f53952b5bea-x86_64.tar.zst",
               "capabilities": {
                 "appleSlices": [],
-                "artifactSha256": "7309089ab3c766c4907319cccdb89f5170e5f196bfb6fbeac757ff754e8bc7dd",
+                "artifactSha256": "9e97c68862b3f22133d16707bcc1039dbee9593d9cef9a1a3f0b81c14c5b7955",
                 "binaries": [
                   "lib/x86_64-linux-gnu/libmpv.so.2.6.0"
                 ],
@@ -535,7 +535,7 @@
                   ]
                 },
                 "binarySha256": {
-                  "lib/x86_64-linux-gnu/libmpv.so.2.6.0": "5aa0b5f394613a064476742301607fab5d8532d43bf4437c902c468f47636999"
+                  "lib/x86_64-linux-gnu/libmpv.so.2.6.0": "4d7200413a90b5e772d5578fddd22b997353a81619c32c8f2b64c4e11570611d"
                 },
                 "executionQualified": false,
                 "felEngineId": "plezyng-dv-fel-v1",
@@ -558,17 +558,17 @@
                 ],
                 "symbol": "mpv_plezy_audio_tap_read_next"
               },
-              "checksum": "7309089ab3c766c4907319cccdb89f5170e5f196bfb6fbeac757ff754e8bc7dd"
+              "checksum": "9e97c68862b3f22133d16707bcc1039dbee9593d9cef9a1a3f0b81c14c5b7955"
             }
           },
           "symbols": {
             "aarch64": {
-              "asset": "libmpv-linux-d169397d6923-aarch64-symbols.zip",
-              "checksum": "dba68dccb4925761f502868676c18b08f66c41d21ac341c866d241052910cc54"
+              "asset": "libmpv-linux-6f53952b5bea-aarch64-symbols.zip",
+              "checksum": "546859a8818e4a655925cf40494464317609b4efc4e506b746e474f6dec9a221"
             },
             "x86_64": {
-              "asset": "libmpv-linux-d169397d6923-x86_64-symbols.zip",
-              "checksum": "537128829269ad79661266a8b936a0f2a1a4be6b536ebc2adb8d335a5aec9fc6"
+              "asset": "libmpv-linux-6f53952b5bea-x86_64-symbols.zip",
+              "checksum": "a7ca38ae4b09c0a7424a6ded91541771bf59ca1c0ebe673315dc95e02bc9e890"
             }
           }
         }
