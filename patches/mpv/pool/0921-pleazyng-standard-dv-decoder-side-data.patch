@@ -1,0 +1,59 @@
+Subject: [Linux] Read authored Dolby Vision metadata from the decoded picture
+
+The GPU reshaping reference stores a different type. Match the original FFmpeg side-data buffer alongside the selected picture and keep the libplacebo reference for rendering.
+
+---
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index 9299fef..f114957 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -1488,6 +1488,15 @@ static bool same_decoded_picture(const struct mp_image *a, const struct mp_image
+            a->bufs[0]->buffer == b->bufs[0]->buffer;
+ }
+ 
++static const AVBufferRef *decoded_dovi_metadata(const struct mp_image *image)
++{
++    for (int i = 0; i < image->num_ff_side_data; i++) {
++        if (image->ff_side_data[i].type == AV_FRAME_DATA_DOVI_METADATA)
++            return image->ff_side_data[i].buf;
++    }
++    return NULL;
++}
++
+ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+                                const struct pl_frame_mix *mix, pl_tex target,
+                                pleazyng_standard_dv_frame *output)
+@@ -1500,6 +1509,11 @@ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+         current->params.p_w != current->params.p_h ||
+         current->w != target->params.w || current->h <= 0 || current->h > target->params.h)
+         return false;
++    // mp_image::dovi holds libplacebo reshaping data. Use the retained
++    // decoder side data for the authored display metadata and its identity.
++    const AVBufferRef *current_metadata = decoded_dovi_metadata(current);
++    if (!current_metadata)
++        return false;
+     const int pad = target->params.h - current->h;
+     const int top = pad / 2;
+     if (p->src.x0 || p->src.y0 || p->src.x1 != current->w || p->src.y1 != current->h ||
+@@ -1510,8 +1524,10 @@ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+         const struct mp_image *mapped = source->user_data;
+         // Both the timestamp and the side-data owner must match the VO's
+         // chosen picture. An adjacent queue entry is never substituted.
+-        if (!same_decoded_picture(mapped, current) || !mapped->dovi ||
+-            mapped->dovi->buffer != current->dovi->buffer)
++        if (!same_decoded_picture(mapped, current))
++            continue;
++        const AVBufferRef *mapped_metadata = decoded_dovi_metadata(mapped);
++        if (!mapped_metadata || mapped_metadata->buffer != current_metadata->buffer)
+             continue;
+         if (source->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION || !source->repr.dovi)
+             return false;
+@@ -1526,7 +1542,7 @@ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+             .width = current->w,
+             .height = target->params.h,
+         };
+-        if (!dv_display_metadata(mapped->dovi->data, mapped->dovi->size, fel, &candidate))
++        if (!dv_display_metadata(mapped_metadata->data, mapped_metadata->size, fel, &candidate))
+             return false;
+         if (candidate.active_area[2] + candidate.active_area[3] >= current->h)
+             return false;
