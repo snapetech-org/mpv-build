@@ -6,7 +6,7 @@ Reference: https://www.etsi.org/deliver/etsi_gs/CCM/001_099/001/01.01.01_60/gs_c
 ---
 diff --git a/include/mpv/pleazyng_standard_dv_frame.h b/include/mpv/pleazyng_standard_dv_frame.h
 new file mode 100644
-index 0000000..63a5a22
+index 0000000..a0028e5
 --- /dev/null
 +++ b/include/mpv/pleazyng_standard_dv_frame.h
 @@ -0,0 +1,39 @@
@@ -20,32 +20,32 @@ index 0000000..63a5a22
 +// writes version last, after rendering matching 12-bit opponent codes into
 +// an RGBA16 FBO. A runtime that ignores the parameter leaves version zero.
 +enum {
-+    PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME = 0x50445,
-+    PLEAZYNG_STANDARD_DV_FRAME_VERSION = 1,
-+    PLEAZYNG_STANDARD_DV_MAX_TRIMS = 22,
-+    PLEAZYNG_STANDARD_DV_IPT = 1u << 0,
-+    PLEAZYNG_STANDARD_DV_SCENE_REFRESH = 1u << 1,
-+    PLEAZYNG_STANDARD_DV_ACTIVE_AREA = 1u << 2,
-+    PLEAZYNG_STANDARD_DV_FEL_COMPOSED = 1u << 3,
++  PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME = 0x50445,
++  PLEAZYNG_STANDARD_DV_FRAME_VERSION = 1,
++  PLEAZYNG_STANDARD_DV_MAX_TRIMS = 22,
++  PLEAZYNG_STANDARD_DV_IPT = 1u << 0,
++  PLEAZYNG_STANDARD_DV_SCENE_REFRESH = 1u << 1,
++  PLEAZYNG_STANDARD_DV_ACTIVE_AREA = 1u << 2,
++  PLEAZYNG_STANDARD_DV_FEL_COMPOSED = 1u << 3,
 +};
 +
 +typedef struct pleazyng_standard_dv_frame {
-+    uint32_t size;
-+    uint32_t version;
-+    uint64_t sequence;
-+    int64_t pts_ns;
-+    uint32_t width;
-+    uint32_t height;
-+    uint32_t flags;
-+    uint32_t trim_count;
-+    int16_t opponent_to_rgb_q13[9];
-+    int16_t rgb_to_lms_q14[9];
-+    uint16_t source_min_pq;
-+    uint16_t source_max_pq;
-+    uint16_t source_diagonal;
-+    uint16_t level1[3];
-+    uint16_t active_area[4]; // left, right, top, bottom
-+    uint16_t trims[PLEAZYNG_STANDARD_DV_MAX_TRIMS][7];
++  uint32_t size;
++  uint32_t version;
++  uint64_t sequence;
++  int64_t pts_ns;
++  uint32_t width;
++  uint32_t height;
++  uint32_t flags;
++  uint32_t trim_count;
++  int16_t opponent_to_rgb_q13[9];
++  int16_t rgb_to_lms_q14[9];
++  uint16_t source_min_pq;
++  uint16_t source_max_pq;
++  uint16_t source_diagonal;
++  uint16_t level1[3];
++  uint16_t active_area[4];  // left, right, top, bottom
++  uint16_t trims[PLEAZYNG_STANDARD_DV_MAX_TRIMS][7];
 +} pleazyng_standard_dv_frame;
 +
 +#endif
@@ -228,7 +228,7 @@ index 0000000..fb2c269
 +
 +#endif
 diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
-index 4fb00c3..4a312ba 100644
+index 4fb00c3..9299fef 100644
 --- a/video/out/gpu_next/video.c
 +++ b/video/out/gpu_next/video.c
 @@ -50,6 +50,9 @@
@@ -241,7 +241,7 @@ index 4fb00c3..4a312ba 100644
  #include "video/out/vo.h"
  
  #if HAVE_GL && defined(PL_HAVE_OPENGL)
-@@ -1478,6 +1481,71 @@ static void update_tm_viz(struct pl_color_map_params *params,
+@@ -1478,6 +1481,74 @@ static void update_tm_viz(struct pl_color_map_params *params,
  static void update_hook_opts_dynamic(struct pl_video *p, const struct pl_hook *hook,
                                       const struct mp_image *mpi);
  
@@ -263,6 +263,11 @@ index 4fb00c3..4a312ba 100644
 +        (current->fields & MP_IMGFIELD_INTERLACED) ||
 +        current->params.p_w != current->params.p_h ||
 +        current->w != target->params.w || current->h <= 0 || current->h > target->params.h)
++        return false;
++    const int pad = target->params.h - current->h;
++    const int top = pad / 2;
++    if (p->src.x0 || p->src.y0 || p->src.x1 != current->w || p->src.y1 != current->h ||
++        p->dst.x0 || p->dst.y0 != top || p->dst.x1 != current->w || p->dst.y1 != top + current->h)
 +        return false;
 +    for (int i = 0; i < mix->num_frames; ++i) {
 +        const struct pl_frame *source = mix->frames[i];
@@ -287,8 +292,6 @@ index 4fb00c3..4a312ba 100644
 +        };
 +        if (!dv_display_metadata(mapped->dovi->data, mapped->dovi->size, fel, &candidate))
 +            return false;
-+        const int pad = target->params.h - current->h;
-+        const int top = pad / 2;
 +        if (candidate.active_area[2] + candidate.active_area[3] >= current->h)
 +            return false;
 +        if (pad) {
@@ -313,7 +316,7 @@ index 4fb00c3..4a312ba 100644
  bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
                              const struct pl_swapchain_frame *target_frame,
                              bool flip, const struct pl_video_target *display)
-@@ -1492,7 +1560,7 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+@@ -1492,7 +1563,7 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
      const struct gl_video_opts *opts = p->opts_cache->opts;
      bool will_redraw = frame->display_synced && frame->num_vsyncs > 1;
      bool cache_frame = will_redraw || frame->still || p->paused;
@@ -322,7 +325,7 @@ index 4fb00c3..4a312ba 100644
                             !frame->still && frame->num_frames > 1 && !p->paused;
      double pts_offset = can_interpolate ? frame->ideal_frame_vsync : 0;
      params.info_callback = info_callback;
-@@ -1709,6 +1777,14 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+@@ -1709,6 +1780,14 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
              break;
          }
  
@@ -337,7 +340,7 @@ index 4fb00c3..4a312ba 100644
          // Update source crop and overlays on all existing frames. We
          // technically own the `pl_frame` struct so this is kosher. This could
          // be partially avoided by instead flushing the queue on resizes, but
-@@ -1764,6 +1840,8 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+@@ -1764,6 +1843,8 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
          for (int i = 0; i < pars->params.num_hooks; i++)
              update_hook_opts_dynamic(p, p->hooks[i], frame->current);
      }
