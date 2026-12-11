@@ -47,7 +47,8 @@ fi
 #   mpv            libdisplay-info-dev libdrm-dev libwayland-dev
 #                  wayland-protocols libxkbcommon-dev libegl-dev libgl-dev
 #                  libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
-#   DV smoke       libepoxy-dev libegl-mesa0 libgl1-mesa-dri (surfaceless GLES)
+#   DV smoke       libepoxy-dev libegl-mesa0 libgles2 libgl1-mesa-dri
+#                  (surfaceless GLES)
 #                  liblua5.2-dev libmujs-dev liblcms2-dev
 DEPS='
 build-essential git curl ca-certificates python3 pkg-config
@@ -57,7 +58,7 @@ libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev
 libgnutls28-dev libunistring-dev libva-dev
 libdisplay-info-dev libdrm-dev libvulkan-dev libwayland-dev wayland-protocols
 libxkbcommon-dev libegl-dev libgl-dev libgbm-dev
-libepoxy-dev libegl-mesa0 libgl1-mesa-dri
+libepoxy-dev libegl-mesa0 libgles2 libgl1-mesa-dri
 libasound2-dev libpulse-dev libpipewire-0.3-dev
 liblua5.2-dev libmujs-dev liblcms2-dev
 '
@@ -100,6 +101,23 @@ if [ -n "${KEY:-}" ]; then
   bash platforms/linux/package.sh
 fi
 '
+
+pulled=false
+for attempt in 1 2 3; do
+  if docker pull "$image"; then
+    pulled=true
+    break
+  fi
+  if [ "$attempt" -lt 3 ]; then
+    delay=$((attempt * 5))
+    echo "Docker image pull failed; retrying in ${delay}s ($((attempt + 1))/3)." >&2
+    sleep "$delay"
+  fi
+done
+if [ "$pulled" != true ]; then
+  echo "Could not pull the pinned Linux toolchain image after three attempts." >&2
+  exit 1
+fi
 
 exec docker run --rm \
   ${PLATFORM:+--platform "$PLATFORM"} \
