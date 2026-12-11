@@ -40,6 +40,12 @@ on:
         type: choice
         options: [public, private]
         default: public
+      platform_group:
+        description: Build and publish all stale groups or only the Linux native archives
+        required: false
+        type: choice
+        options: [all, linux]
+        default: all
       apple_runner_pool:
         description: Hosted xcode-27 for unsigned Apple build and publish jobs
         required: false
@@ -76,10 +82,7 @@ jobs:
           inputs.action_tag == 'build' &&
           inputs.runner_pool_tag != ''
         )
-      ) &&
-      (
-        true
-      )
+      ) && inputs.platform_group != 'linux'
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -318,6 +321,26 @@ jobs:
       - name: Test apple XCFramework merge reproducibility
         run: ./scripts/test_apple_merge.sh
 
+  linux-tests:
+    name: Linux publication regression tests
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action_tag == 'build' && inputs.platform_group == 'linux' && inputs.runner_pool_tag != ''
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check native build and publication contracts
+        run: |
+          bash scripts/test_patches.sh
+          bash platforms/linux/test.sh
+          python3 scripts/test_ci_toolchain_workflows.py
+          python3 scripts/test_linux_arm64_runtime_workflow.py
+          bash scripts/test_keys.sh
+          bash scripts/test_symbols.sh
+
   # Compile independently of macOS test capacity; publication below still
   # requires the complete regression suite to pass.
   plan:
@@ -370,10 +393,16 @@ jobs:
         # shell: bash adds pipefail, which the default `bash -e` lacks, so a
         # crash in keys.py is not swallowed by the pipe into paste.
         shell: bash
+        env:
+          PLATFORM_GROUP: ${{ inputs.platform_group || 'all' }}
         run: |
           # The group list and the per-group platform variants are discovered,
           # not restated here: keys.py reads them out of platforms/*/group.json.
-          groups="$(python3 scripts/keys.py groups)"
+          case "$PLATFORM_GROUP" in
+            all) groups="$(python3 scripts/keys.py groups)" ;;
+            linux) groups=linux ;;
+            *) exit 1 ;;
+          esac
           echo "groups=${groups}" >> "$GITHUB_STEP_SUMMARY"
 
           stale_groups=""
@@ -1188,7 +1217,7 @@ jobs:
     # the group name and its artifact glob, both of which come from the group's
     # own group.json (via `keys.py groups`/`variants`) rather than being
     # restated here.
-    needs: [plan, build-android, build-linux-x64, build-linux-arm64, build-windows, tests]
+    needs: [plan, build-android, build-linux-x64, build-linux-arm64, build-windows, tests, linux-tests]
     # always(): a group with nothing stale has a *skipped* build job, and a
     # skipped need would otherwise skip this job -- silently publishing nothing
     # and leaving the commit unpinnable. The per-row gate below decides which
@@ -1204,7 +1233,11 @@ jobs:
         )
       ) &&
       (
-        always() && !cancelled() && needs.tests.result == 'success' && needs.plan.outputs.stale_groups != ''
+        always() && !cancelled() && needs.plan.outputs.stale_groups != '' &&
+        (
+          (inputs.platform_group != 'linux' && needs.tests.result == 'success') ||
+          (inputs.platform_group == 'linux' && needs.linux-tests.result == 'success')
+        )
       )
     permissions:
       contents: write
@@ -1318,7 +1351,7 @@ jobs:
     # job). The gate reads the plan's stale list and the downloaded manifests
     # rather than restating per-group job names, so a group added to
     # platforms/*/group.json cannot be silently skipped.
-    needs: [plan, publish-apple, publish, tests]
+    needs: [plan, publish-apple, publish, tests, linux-tests]
     # always(): this gate is what proves a group that was stale actually
     # published, so it must run even when one of them failed.
     if: >-
@@ -1332,7 +1365,11 @@ jobs:
         )
       ) &&
       (
-        always() && !cancelled() && needs.tests.result == 'success' && needs.plan.outputs.stale_groups != ''
+        always() && !cancelled() && needs.plan.outputs.stale_groups != '' &&
+        (
+          (inputs.platform_group != 'linux' && needs.tests.result == 'success') ||
+          (inputs.platform_group == 'linux' && needs.linux-tests.result == 'success')
+        )
       )
     permissions:
       contents: write

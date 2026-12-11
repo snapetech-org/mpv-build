@@ -406,6 +406,22 @@ for name in ("publish-apple", "publish", "manifest"):
     assert dependencies and "tests" in [part.strip() for part in dependencies[1].split(",")], name
     assert "needs.tests.result == 'success'" in header, f"{name} must require regression success"
 
+# A Linux-targeted binary refresh must qualify both Linux archives, even when
+# the unrelated macOS suite is skipped. The all-group path still requires it.
+plan = job_section(PUBLISH, "plan")
+assert "linux) groups=linux" in plan
+linux_tests = job_section(PUBLISH, "linux-tests")
+assert "inputs.platform_group == 'linux'" in linux_tests
+assert "bash platforms/linux/test.sh" in linux_tests
+apple_tests = job_section(PUBLISH, "tests").split("    steps:", 1)[0]
+assert "inputs.platform_group != 'linux'" in apple_tests
+for name in ("publish", "manifest"):
+    header = job_section(PUBLISH, name).split("    steps:", 1)[0]
+    dependencies = re.search(r"(?m)^    needs: \[([^\]]+)\]$", header)
+    assert dependencies and "linux-tests" in [part.strip() for part in dependencies[1].split(",")], name
+    assert "(inputs.platform_group == 'linux' && needs.linux-tests.result == 'success')" in header
+    assert "(inputs.platform_group != 'linux' && needs.tests.result == 'success')" in header
+
 # GitHub validates reusable workflow permissions before evaluating job ifs.
 # A skipped legacy caller must still allow the callee's artifact read scope.
 for workflow, job in ((CI, "android"), (CI, "bundled-android-release"), (PUBLISH, "build-android")):
