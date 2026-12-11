@@ -1,0 +1,42 @@
+Subject: [Linux] Retain authored Dolby Vision display extension syntax
+
+The decoded fields alone lose the exact optional block length and reserved bits.
+Retain the bounded syntax alongside parsed metadata for the HDMI transport.
+
+Reference: https://github.com/CroqueMr/libreelec-CB1/blob/b52e599683636b1ae3771ebc01be413660df4fbb/CB1/patches/ffmpeg/ffmpeg-9900-00-libavcodec__dovi_rpudec.c.patch
+---
+diff --git a/libavcodec/dovi_rpudec.c b/libavcodec/dovi_rpudec.c
+index 79717f6..7f39540 100644
+--- a/libavcodec/dovi_rpudec.c
++++ b/libavcodec/dovi_rpudec.c
+@@ -319,6 +319,14 @@ static int parse_ext_blocks(DOVIContext *s, GetBitContext *gb, int ver,
+ 
+         memset(dm, 0, sizeof(*dm));
+         dm->level = level;
++        if (ext_block_length < 0 || ext_block_length > get_bits_left(gb) / 8)
++            return AVERROR_INVALIDDATA;
++        if ((ver == 2 || level == 4) && ext_block_length <= AV_DOVI_DISPLAY_EXT_BYTES) {
++            GetBitContext extension = *gb;
++            dm->display_extension_length = ext_block_length;
++            for (int i = 0; i < ext_block_length; i++)
++                dm->display_extension[i] = get_bits(&extension, 8);
++        }
+         switch (ver) {
+         case 1: ret = parse_ext_v1(s, gb, dm); break;
+         case 2: ret = parse_ext_v2(s, gb, dm, ext_block_length); break;
+diff --git a/libavutil/dovi_meta.h b/libavutil/dovi_meta.h
+index c102bf3..185bc6b 100644
+--- a/libavutil/dovi_meta.h
++++ b/libavutil/dovi_meta.h
+@@ -332,6 +332,11 @@ typedef struct AVDOVIDmData {
+         AVDOVIDmLevel254 l254; /* static */
+         AVDOVIDmLevel255 l255; /* static */
+     };
++    /* Original RPU syntax for display extensions with variable field widths.
++     * Zero length means the decoder did not retain an exact block. */
++#define AV_DOVI_DISPLAY_EXT_BYTES 25
++    uint8_t display_extension_length;
++    uint8_t display_extension[AV_DOVI_DISPLAY_EXT_BYTES];
+ } AVDOVIDmData;
+ 
+ /**

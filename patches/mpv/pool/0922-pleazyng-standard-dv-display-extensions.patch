@@ -1,0 +1,237 @@
+Subject: [Linux] Export the authored Dolby Vision CM4 display extensions
+
+Preserve v1 admission for CM 2.9 and carry exact expanded fields through a v2 frame.
+
+Wire reference: https://github.com/CroqueMr/libreelec-CB1/blob/b52e599683636b1ae3771ebc01be413660df4fbb/CB1/src/mpv_dvbridge_cm4.h
+Bitstream field reference: https://github.com/quietvoid/dovi_tool/tree/d4ad4ba7/dolby_vision/src/rpu/extension_metadata/blocks
+---
+diff --git a/include/mpv/pleazyng_standard_dv_frame.h b/include/mpv/pleazyng_standard_dv_frame.h
+index a0028e5..2029df7 100644
+--- a/include/mpv/pleazyng_standard_dv_frame.h
++++ b/include/mpv/pleazyng_standard_dv_frame.h
+@@ -10,6 +10,9 @@
+ enum {
+   PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME = 0x50445,
+   PLEAZYNG_STANDARD_DV_FRAME_VERSION = 1,
++  PLEAZYNG_STANDARD_DV_FRAME_VERSION_2 = 2,
++  PLEAZYNG_STANDARD_DV_MAX_BLOCKS = 32,
++  PLEAZYNG_STANDARD_DV_MAX_BLOCK_BYTES = 32,
+   PLEAZYNG_STANDARD_DV_MAX_TRIMS = 22,
+   PLEAZYNG_STANDARD_DV_IPT = 1u << 0,
+   PLEAZYNG_STANDARD_DV_SCENE_REFRESH = 1u << 1,
+@@ -36,4 +39,19 @@ typedef struct pleazyng_standard_dv_frame {
+   uint16_t trims[PLEAZYNG_STANDARD_DV_MAX_TRIMS][7];
+ } pleazyng_standard_dv_frame;
+ 
++// The v2 request initializes frame.size to sizeof(pleazyng_standard_dv_frame_v2).
++// The v1 prefix remains unchanged. Blocks carry expanded, big-endian wire
++// fields, excluding the level and length prefix written by the carrier.
++typedef struct pleazyng_standard_dv_block {
++  uint8_t level;
++  uint8_t length;
++  uint8_t data[PLEAZYNG_STANDARD_DV_MAX_BLOCK_BYTES];
++} pleazyng_standard_dv_block;
++
++typedef struct pleazyng_standard_dv_frame_v2 {
++  pleazyng_standard_dv_frame frame;
++  uint32_t block_count;
++  pleazyng_standard_dv_block blocks[PLEAZYNG_STANDARD_DV_MAX_BLOCKS];
++} pleazyng_standard_dv_frame_v2;
++
+ #endif
+diff --git a/player/command.c b/player/command.c
+index 8698506..3585a30 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -4705,7 +4705,7 @@ static int mp_property_plezyng_dv_engine(void *ctx, struct m_property *prop,
+ static int mp_property_pleazyng_standard_dv(void *ctx, struct m_property *prop,
+                                           int action, void *arg)
+ {
+-    return m_property_strdup_ro(action, arg, "pleazyng-standard-dv-frame-v1");
++    return m_property_strdup_ro(action, arg, "pleazyng-standard-dv-frame-v2");
+ }
+ 
+ static const struct m_property mp_properties_base[] = {
+diff --git a/video/out/gpu_next/libmpv_gpu_next.c b/video/out/gpu_next/libmpv_gpu_next.c
+index 8c01812..b5119d6 100644
+--- a/video/out/gpu_next/libmpv_gpu_next.c
++++ b/video/out/gpu_next/libmpv_gpu_next.c
+@@ -210,7 +210,9 @@ static int render(struct render_backend *ctx, mpv_render_param *params,
+ #ifdef PL_HAVE_PLEAZYNG_DOVI_OPPONENT
+     display.standard_dv = get_mpv_render_param(params,
+         (mpv_render_param_type)PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME, NULL);
+-    if (display.standard_dv && display.standard_dv->size != sizeof(*display.standard_dv)) {
++    if (display.standard_dv &&
++        display.standard_dv->size != sizeof(pleazyng_standard_dv_frame) &&
++        display.standard_dv->size != sizeof(pleazyng_standard_dv_frame_v2)) {
+         pl_tex_destroy(gpu, &target);
+         return MPV_ERROR_INVALID_PARAMETER;
+     }
+diff --git a/video/out/gpu_next/pleazyng_standard_dv.h b/video/out/gpu_next/pleazyng_standard_dv.h
+index fb2c269..f83418b 100644
+--- a/video/out/gpu_next/pleazyng_standard_dv.h
++++ b/video/out/gpu_next/pleazyng_standard_dv.h
+@@ -38,8 +38,89 @@ static bool dv_neutral_residual(const AVDOVIRpuDataHeader *head, const AVDOVIDat
+     return true;
+ }
+ 
++// The decoder retains the exact bitstream block. Transport fields narrower
++// than a word are zero-extended; discarding authored optional fields is unsafe.
++static bool dv_extension_to_wire(const AVDOVIDmData *block, pleazyng_standard_dv_block *output)
++{
++    static const uint8_t pq[] = {12, 12, 12};
++    static const uint8_t trim[] = {
++        8, 12, 12, 12, 12, 12, 12, 12, 12, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
++    };
++    static const uint8_t mastering[] = {8, 16, 16, 16, 16, 16, 16, 16, 16};
++    static const uint8_t target[] = {8, 12, 12, 8, 16, 16, 16, 16, 16, 16, 16, 16};
++    static const uint8_t bytes[] = {8, 8, 8, 8};
++    const uint8_t *raw = block->display_extension;
++    unsigned length = block->display_extension_length;
++    const uint8_t *widths;
++    unsigned fields;
++    switch (block->level) {
++    case 3:
++        if (length != 5) return false;
++        widths = pq;
++        fields = 3;
++        break;
++    case 4:
++        if (length != 3) return false;
++        widths = pq;
++        fields = 2;
++        break;
++    case 8:
++        widths = trim;
++        switch (length) {
++        case 10: fields = 7; break;
++        case 12: fields = 8; break;
++        case 13: fields = 9; break;
++        case 19: fields = 15; break;
++        case 25: fields = 21; break;
++        default: return false;
++        }
++        break;
++    case 9:
++        fields = raw[0] == UINT8_MAX ? 9 : 1;
++        if (length != (fields == 1 ? 1 : 17)) return false;
++        widths = mastering;
++        break;
++    case 10:
++        fields = raw[4] == UINT8_MAX ? 12 : 4;
++        if (length != (fields == 4 ? 5 : 21)) return false;
++        widths = target;
++        break;
++    case 11:
++        if (length != 4 || raw[0] > 15 || (raw[1] & 7) || raw[2] || raw[3])
++            return false;
++        widths = bytes;
++        fields = 4;
++        break;
++    case 254:
++        if (length != 2) return false;
++        widths = bytes;
++        fields = 2;
++        break;
++    default:
++        return false;
++    }
++
++    unsigned bit = 0, written = 0;
++    for (unsigned i = 0; i < fields; i++) {
++        unsigned value = 0;
++        for (unsigned sample = 0; sample < widths[i]; sample++, bit++)
++            value = (value << 1) | ((raw[bit / 8] >> (7 - bit % 8)) & 1);
++        if (widths[i] > 8)
++            output->data[written++] = value >> 8;
++        output->data[written++] = value;
++    }
++    for (; bit < length * 8; bit++) {
++        if ((raw[bit / 8] >> (7 - bit % 8)) & 1)
++            return false;
++    }
++    output->level = block->level;
++    output->length = written;
++    return true;
++}
++
+ static bool dv_display_metadata(const uint8_t *data, size_t size, bool fel,
+-                                pleazyng_standard_dv_frame *output)
++                                pleazyng_standard_dv_frame *output,
++                                pleazyng_standard_dv_frame_v2 *extended)
+ {
+     if (!data || size < sizeof(AVDOVIMetadata) || (uintptr_t)data % _Alignof(AVDOVIMetadata))
+         return false;
+@@ -123,8 +204,11 @@ static bool dv_display_metadata(const uint8_t *data, size_t size, bool fel,
+             // HDR10 mastering metadata does not enter the Standard DV wire DM.
+             break;
+         default:
+-            // Preserve the authored look by rejecting unsupported extensions.
+-            return false;
++            if (!extended || extended->block_count >= PLEAZYNG_STANDARD_DV_MAX_BLOCKS ||
++                !dv_extension_to_wire(block, &extended->blocks[extended->block_count]))
++                return false;
++            extended->block_count++;
++            break;
+         }
+     }
+     return level1;
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index f114957..f0617ee 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -1535,30 +1535,40 @@ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+         if (fel && (!source->enhancement_layer ||
+                     !same_decoded_picture(mapped->enhancement_layer, current->enhancement_layer)))
+             return false;
+-        pleazyng_standard_dv_frame candidate = {
+-            .size = sizeof(candidate),
+-            .sequence = frame->frame_id,
+-            .pts_ns = llround(current->pts * 1.0e9),
+-            .width = current->w,
+-            .height = target->params.h,
++        const bool extended = output->size == sizeof(pleazyng_standard_dv_frame_v2);
++        pleazyng_standard_dv_frame_v2 result = {
++            .frame = {
++                .size = output->size,
++                .sequence = frame->frame_id,
++                .pts_ns = llround(current->pts * 1.0e9),
++                .width = current->w,
++                .height = target->params.h,
++            },
+         };
+-        if (!dv_display_metadata(mapped_metadata->data, mapped_metadata->size, fel, &candidate))
++        pleazyng_standard_dv_frame *candidate = &result.frame;
++        if (!dv_display_metadata(mapped_metadata->data, mapped_metadata->size, fel, candidate,
++                                 extended ? &result : NULL))
+             return false;
+-        if (candidate.active_area[2] + candidate.active_area[3] >= current->h)
++        if (candidate->active_area[2] + candidate->active_area[3] >= current->h)
+             return false;
+         if (pad) {
+-            candidate.flags |= PLEAZYNG_STANDARD_DV_ACTIVE_AREA;
+-            candidate.active_area[2] += top;
+-            candidate.active_area[3] += pad - top;
++            candidate->flags |= PLEAZYNG_STANDARD_DV_ACTIVE_AREA;
++            candidate->active_area[2] += top;
++            candidate->active_area[3] += pad - top;
+         }
+-        const int black = (candidate.flags & PLEAZYNG_STANDARD_DV_IPT) ? 0 : 256;
++        const int black = (candidate->flags & PLEAZYNG_STANDARD_DV_IPT) ? 0 : 256;
+         struct pl_frame picture = *source;
+         picture.crop = (pl_rect2df){0, 0, current->w, current->h};
+         picture.num_overlays = 0;
+         if (!pl_render_pleazyng_dovi_opponent(p->rr, &picture, target, top, current->h, black))
+             return false;
+-        candidate.version = PLEAZYNG_STANDARD_DV_FRAME_VERSION;
+-        *output = candidate;
++        candidate->version = extended ? PLEAZYNG_STANDARD_DV_FRAME_VERSION_2
++                                      : PLEAZYNG_STANDARD_DV_FRAME_VERSION;
++        if (extended) {
++            *(pleazyng_standard_dv_frame_v2 *)output = result;
++        } else {
++            *output = *candidate;
++        }
+         return true;
+     }
+     return false;

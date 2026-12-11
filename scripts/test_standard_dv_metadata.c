@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "video/out/gpu_next/pleazyng_standard_dv.h"
 
@@ -18,7 +19,27 @@ struct fixture {
 static bool extract(struct fixture *test, bool fel, pleazyng_standard_dv_frame *out)
 {
     *out = (pleazyng_standard_dv_frame){0};
-    return dv_display_metadata((const uint8_t *)test, sizeof(*test), fel, out);
+    return dv_display_metadata((const uint8_t *)test, sizeof(*test), fel, out, NULL);
+}
+
+static void test_extended_trim(void)
+{
+    AVDOVIDmData block = {
+        .level = 8,
+        .display_extension_length = 10,
+        .display_extension = {0x0d, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf1, 0x23},
+    };
+    pleazyng_standard_dv_block out;
+    assert(dv_extension_to_wire(&block, &out));
+    const uint8_t expected[] = {0x0d, 0x01, 0x23, 0x04, 0x56, 0x07, 0x89, 0x0a, 0xbc, 0x0d, 0xef, 0x01, 0x23};
+    assert(out.length == sizeof(expected) && out.level == 8 && !memcmp(out.data, expected, sizeof(expected)));
+    block.display_extension_length = 11;
+    assert(!dv_extension_to_wire(&block, &out));
+    block.display_extension_length = 12;
+    block.display_extension[11] = 1;
+    assert(!dv_extension_to_wire(&block, &out));  // Non-zero low padding.
+    block.display_extension[11] = 0;
+    assert(dv_extension_to_wire(&block, &out) && out.length == 15);
 }
 
 int main(void)
@@ -61,10 +82,23 @@ int main(void)
     test.color.signal_color_space = 2;
     test.color.ycc_to_rgb_offset[0].num = 0;
     assert(extract(&test, false, &out) && (out.flags & PLEAZYNG_STANDARD_DV_IPT));
-    test.extension[2].level = 8;
-    assert(!extract(&test, false, &out));
+    test.extension[2] = (AVDOVIDmData) {
+        .level = 3,
+        .display_extension_length = 5,
+        .display_extension = {0x12, 0x34, 0x56, 0x78, 0x90},
+    };
+    assert(!extract(&test, false, &out));  // A v1 caller would lose the CM4 block.
+    pleazyng_standard_dv_frame_v2 extended = {0};
+    assert(dv_display_metadata((const uint8_t *)&test, sizeof(test), false, &extended.frame, &extended));
+    const uint8_t expected[] = {0x01, 0x23, 0x04, 0x56, 0x07, 0x89};
+    assert(extended.block_count == 1 && extended.blocks[0].length == sizeof(expected) &&
+           !memcmp(extended.blocks[0].data, expected, sizeof(expected)));
+    test.extension[2].display_extension[4] |= 1;
+    extended = (pleazyng_standard_dv_frame_v2){0};
+    assert(!dv_display_metadata((const uint8_t *)&test, sizeof(test), false, &extended.frame, &extended));
     test.extension[2].level = 5;
     test.metadata.color_offset++;
     assert(!extract(&test, false, &out));
-    puts("Standard DV metadata: authored fields, IPT, required FEL, malformed offsets and unsupported trims passed");
+    test_extended_trim();
+    puts("Standard DV metadata: authored fields, IPT, FEL, and exact CM4 extension syntax passed");
 }
