@@ -1,0 +1,200 @@
+Subject: [Linux] Expose reconstructed Dolby Vision opponent codes
+
+Reuse libplacebo reshaping and FEL reconstruction and preserve the opponent-domain result for the matched host.
+
+Reference: https://github.com/CroqueMr/libreelec-CB1/blob/b52e599683636b1ae3771ebc01be413660df4fbb/CB1/patches/libplacebo/libplacebo-9912-native-transport.patch (CroqueMr, CB1 transport design)
+---
+diff --git a/src/include/libplacebo/renderer.h b/src/include/libplacebo/renderer.h
+index 2404437..6ccadc1 100644
+--- a/src/include/libplacebo/renderer.h
++++ b/src/include/libplacebo/renderer.h
+@@ -756,6 +756,14 @@ PL_API bool pl_render_image(pl_renderer rr, const struct pl_frame *image,
+                             const struct pl_frame *target,
+                             const struct pl_render_params *params);
+ 
++// Pleazyng's paired Linux engine: reconstruct one authored DV frame, including
++// required FEL, into RGB channels holding 12-bit opponent codes in UNORM16.
++// No display mapping, rotation, overlays, alpha blending or frame mixing.
++#define PL_HAVE_PLEAZYNG_DOVI_OPPONENT 1
++PL_API bool pl_render_pleazyng_dovi_opponent(pl_renderer rr,
++                        const struct pl_frame *image, pl_tex target,
++                        int top, int height, uint16_t black_luma);
++
+ // Flushes the internal state of this renderer. This is normally not needed,
+ // even if the image parameters, colorspace or target configuration change,
+ // since libplacebo will internally detect such circumstances and recreate
+diff --git a/src/renderer.c b/src/renderer.c
+index 881ac8c..2c203dd 100644
+--- a/src/renderer.c
++++ b/src/renderer.c
+@@ -364,6 +364,7 @@ static inline enum plane_type detect_plane_type(const struct pl_plane *plane,
+ }
+ 
+ struct pass_state {
++    bool dovi_opponent;
+     void *tmp;
+     pl_renderer rr;
+     const struct pl_render_params *params;
+@@ -2143,6 +2144,11 @@ static bool pass_read_image(struct pass_state *pass)
+             }
+         }
+ #endif
++        if (pass->dovi_opponent) {
++            bool ok = sh_dovi_reconstruct(sh, &pass->img.repr, el_sh);
++            pl_dispatch_abort(rr->dp, &el_sh);
++            return ok;
++        }
+         pl_shader_decode_color_ex(sh, pl_color_decode_args(
+             .repr              = &pass->img.repr,
+             .primaries         = pass->img.color.primaries,
+@@ -3825,6 +3831,66 @@ error:
+     return false;
+ }
+ 
++bool pl_render_pleazyng_dovi_opponent(pl_renderer rr,
++                                    const struct pl_frame *image, pl_tex target,
++                                    int top, int height, uint16_t black_luma)
++{
++#ifndef PL_HAVE_DOVI
++    return false;
++#else
++    if (!image || image->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION ||
++        !image->repr.dovi || image->rotation || image->field != PL_FIELD_NONE ||
++        image->lut || image->icc || image->profile.len ||
++        !target || !target->params.renderable || top < 0 || height < 1 ||
++        top > target->params.h - height || (black_luma != 0 && black_luma != 256))
++        return false;
++    const pl_fmt format = target->params.format;
++    if (!format || format->type != PL_FMT_UNORM || format->num_components != 4 ||
++        format->component_depth[0] != 16 || format->component_depth[1] != 16 ||
++        format->component_depth[2] != 16)
++        return false;
++
++    struct pass_state pass = {
++        .dovi_opponent = true,
++        .rr = rr,
++        .params = &pl_render_fast_params,
++        .image = *image,
++        .target = {
++            .num_planes = 1,
++            .planes = {{ .texture = target, .components = 4,
++                         .component_mapping = {0, 1, 2, 3} }},
++            .repr = pl_color_repr_rgb,
++            .crop = {0, top, target->params.w, top + height},
++        },
++        .info.stage = PL_RENDER_STAGE_FRAME,
++    };
++    if (!pass_init(&pass, true))
++        return false;
++    pass_begin_frame(&pass);
++    bool ok = pass_read_image(&pass);
++    if (ok) {
++        // Preserve the source grid and exact normalized 12-bit code words.
++        // The host reads them through GL_UNSIGNED_SHORT before carrier packing.
++        ok = pass.img.w == target->params.w && pass.img.h == height &&
++             pass.img.rect.x0 == 0.0 && pass.img.rect.y0 == 0.0 &&
++             pass.img.rect.x1 == target->params.w && pass.img.rect.y1 == height;
++    }
++    if (ok) {
++        pl_shader sh = pass.img.sh;
++        GLSL("color = vec4(floor(clamp(color.rgb, 0.0, 1.0) * 4095.0 + 0.5), 65535.0) / 65535.0;\n");
++        if (height < target->params.h)
++            pl_tex_clear(rr->gpu, target, (float[4]){black_luma / 65535.0f, 2048 / 65535.0f, 2048 / 65535.0f, 1.0f});
++        ok = pl_dispatch_finish(rr->dp, pl_dispatch_params(
++            .shader = &pass.img.sh,
++            .target = target,
++            .rect = pass.dst_rect,
++        ));
++    }
++    pass_uninit(&pass);
++    return ok;
++#endif
++}
++
+ const struct pl_frame *pl_frame_mix_current(const struct pl_frame_mix *mix)
+ {
+     const struct pl_frame *cur = NULL;
+diff --git a/src/shaders.h b/src/shaders.h
+index 29e4d08..f28186e 100644
+--- a/src/shaders.h
++++ b/src/shaders.h
+@@ -245,6 +245,7 @@ static inline void sh_describe(pl_shader sh, const char *desc)
+ bool sh_require(pl_shader sh, enum pl_shader_sig insig, int w, int h);
+ 
+ struct pl_dovi_metadata;
++struct pl_color_repr;
+ 
+ // Add the NLQ-decoded enhancement-layer residual to the (already reshaped)
+ // base layer. `el_signal` names a no-arg function (typically produced by
+@@ -253,6 +254,8 @@ struct pl_dovi_metadata;
+ // false.
+ void sh_dovi_compose_nlq(pl_shader sh, const struct pl_dovi_metadata *data,
+                          ident_t el_signal);
++bool sh_dovi_reconstruct(pl_shader sh, struct pl_color_repr *repr,
++                         pl_shader enhancement_layer);
+ 
+ // Shader resources
+ 
+diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
+index f9e8120..4ace5af 100644
+--- a/src/shaders/colorspace.c
++++ b/src/shaders/colorspace.c
+@@ -332,6 +332,26 @@ void pl_shader_dovi_reshape(pl_shader sh, const struct pl_dovi_metadata *data)
+ #endif
+ }
+ 
++bool sh_dovi_reconstruct(pl_shader sh, struct pl_color_repr *repr,
++                         pl_shader enhancement_layer)
++{
++    if (!sh_require(sh, PL_SHADER_SIG_COLOR, 0, 0) || !repr->dovi)
++        return false;
++    int depth;
++    const float scale = pl_color_repr_code_scale(repr, &depth);
++    GLSL("color.rgb *= vec3("$"); \n", SH_FLOAT(ldexpf(scale, -depth)));
++    pl_shader_dovi_reshape(sh, repr->dovi);
++    if (enhancement_layer && repr->dovi->nlq_active) {
++        ident_t el = sh_subpass(sh, enhancement_layer);
++        if (!el) {
++            SH_FAIL(sh, "Failed merging the enhancement layer shader");
++            return false;
++        }
++        sh_dovi_compose_nlq(sh, repr->dovi, el);
++    }
++    return true;
++}
++
+ void pl_shader_decode_color_ex(pl_shader sh,
+                                const struct pl_color_decode_args *args)
+ {
+@@ -345,28 +365,9 @@ void pl_shader_decode_color_ex(pl_shader sh,
+     GLSL("// pl_shader_decode_color \n"
+          "{ \n");
+ 
+-    if (repr->sys == PL_COLOR_SYSTEM_DOLBYVISION) {
+-        // The reshaping maps the sample code divided by 2^BL_bit_depth
+-        int depth;
+-        float scale = pl_color_repr_code_scale(repr, &depth);
+-        scale = ldexpf(scale, -depth);
+-        GLSL("color.rgb *= vec3("$"); \n", SH_FLOAT(scale));
+-    }
+-
+-    if (repr->sys == PL_COLOR_SYSTEM_DOLBYVISION)
+-        pl_shader_dovi_reshape(sh, repr->dovi);
+-
+-    // Dolby Vision FEL composition
+-    if (args->enhancement_layer && repr->sys == PL_COLOR_SYSTEM_DOLBYVISION &&
+-        repr->dovi && repr->dovi->nlq_active)
+-    {
+-        ident_t el = sh_subpass(sh, args->enhancement_layer);
+-        if (!el) {
+-            SH_FAIL(sh, "Failed merging the enhancement layer shader");
+-            return;
+-        }
+-        sh_dovi_compose_nlq(sh, repr->dovi, el);
+-    }
++    if (repr->sys == PL_COLOR_SYSTEM_DOLBYVISION &&
++        !sh_dovi_reconstruct(sh, repr, args->enhancement_layer))
++        return;
+ 
+     enum pl_color_system orig_sys = repr->sys;
+     pl_transform3x3 tr = pl_color_repr_decode_ex(repr, pl_color_repr_decode_params(

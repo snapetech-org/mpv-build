@@ -7,3 +7,5 @@
 # way an array too large for plain uniforms reaches the shader at all; desktop
 # GL is untouched.
 0002-opengl-enable-ubos-on-gles.patch
+
+0910-pleazyng-dovi-opponent-render.patch

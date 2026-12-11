@@ -1,0 +1,368 @@
+Subject: [Linux] Export frame-matched Standard Dolby Vision display metadata
+
+Pair the selected libmpv picture with its own decoder metadata and reconstructed opponent output. Unknown metadata returns a renderer error for host fallback.
+
+Reference: https://www.etsi.org/deliver/etsi_gs/CCM/001_099/001/01.01.01_60/gs_ccm001v010101p.pdf
+---
+diff --git a/include/mpv/pleazyng_standard_dv_frame.h b/include/mpv/pleazyng_standard_dv_frame.h
+new file mode 100644
+index 0000000..63a5a22
+--- /dev/null
++++ b/include/mpv/pleazyng_standard_dv_frame.h
+@@ -0,0 +1,39 @@
++#ifndef PLEAZYNG_STANDARD_DV_FRAME_H_
++#define PLEAZYNG_STANDARD_DV_FRAME_H_
++
++#include <stdint.h>
++
++// This versioned render parameter is private to the paired Pleazyng engine.
++// The caller initializes size and zeroes the rest. A successful producer
++// writes version last, after rendering matching 12-bit opponent codes into
++// an RGBA16 FBO. A runtime that ignores the parameter leaves version zero.
++enum {
++    PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME = 0x50445,
++    PLEAZYNG_STANDARD_DV_FRAME_VERSION = 1,
++    PLEAZYNG_STANDARD_DV_MAX_TRIMS = 22,
++    PLEAZYNG_STANDARD_DV_IPT = 1u << 0,
++    PLEAZYNG_STANDARD_DV_SCENE_REFRESH = 1u << 1,
++    PLEAZYNG_STANDARD_DV_ACTIVE_AREA = 1u << 2,
++    PLEAZYNG_STANDARD_DV_FEL_COMPOSED = 1u << 3,
++};
++
++typedef struct pleazyng_standard_dv_frame {
++    uint32_t size;
++    uint32_t version;
++    uint64_t sequence;
++    int64_t pts_ns;
++    uint32_t width;
++    uint32_t height;
++    uint32_t flags;
++    uint32_t trim_count;
++    int16_t opponent_to_rgb_q13[9];
++    int16_t rgb_to_lms_q14[9];
++    uint16_t source_min_pq;
++    uint16_t source_max_pq;
++    uint16_t source_diagonal;
++    uint16_t level1[3];
++    uint16_t active_area[4]; // left, right, top, bottom
++    uint16_t trims[PLEAZYNG_STANDARD_DV_MAX_TRIMS][7];
++} pleazyng_standard_dv_frame;
++
++#endif
+diff --git a/player/command.c b/player/command.c
+index 43ac0d5..8698506 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -4702,8 +4702,15 @@ static int mp_property_plezyng_dv_engine(void *ctx, struct m_property *prop,
+     return m_property_strdup_ro(action, arg, "plezyng-dv-fel-v1");
+ }
+ 
++static int mp_property_pleazyng_standard_dv(void *ctx, struct m_property *prop,
++                                          int action, void *arg)
++{
++    return m_property_strdup_ro(action, arg, "pleazyng-standard-dv-frame-v1");
++}
++
+ static const struct m_property mp_properties_base[] = {
+     {"plezyng-dv-engine", mp_property_plezyng_dv_engine},
++    {"pleazyng-standard-dv-engine", mp_property_pleazyng_standard_dv},
+     // General
+     {"pid", mp_property_pid},
+     {"speed", mp_property_playback_speed},
+diff --git a/video/out/gpu_next/libmpv_gpu_next.c b/video/out/gpu_next/libmpv_gpu_next.c
+index 83d9290..8c01812 100644
+--- a/video/out/gpu_next/libmpv_gpu_next.c
++++ b/video/out/gpu_next/libmpv_gpu_next.c
+@@ -207,6 +207,14 @@ static int render(struct render_backend *ctx, mpv_render_param *params,
+         .depth = depth > 0 ? depth : 8,
+         .color_known = true,
+     };
++#ifdef PL_HAVE_PLEAZYNG_DOVI_OPPONENT
++    display.standard_dv = get_mpv_render_param(params,
++        (mpv_render_param_type)PLEAZYNG_MPV_RENDER_PARAM_STANDARD_DV_FRAME, NULL);
++    if (display.standard_dv && display.standard_dv->size != sizeof(*display.standard_dv)) {
++        pl_tex_destroy(gpu, &target);
++        return MPV_ERROR_INVALID_PARAMETER;
++    }
++#endif
+     bool flip = GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_FLIP_Y, int, 0);
+     bool ok = pl_video_render_frame(p->renderer, frame, &swframe, flip, &display);
+     pl_tex_destroy(gpu, &target);
+diff --git a/video/out/gpu_next/pleazyng_standard_dv.h b/video/out/gpu_next/pleazyng_standard_dv.h
+new file mode 100644
+index 0000000..fb2c269
+--- /dev/null
++++ b/video/out/gpu_next/pleazyng_standard_dv.h
+@@ -0,0 +1,133 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef MP_GPU_NEXT_PLEAZYNG_STANDARD_DV_H
++#define MP_GPU_NEXT_PLEAZYNG_STANDARD_DV_H
++
++#include <libavutil/dovi_meta.h>
++#include <math.h>
++#include <stdint.h>
++
++#include "mpv/pleazyng_standard_dv_frame.h"
++
++static bool dv_region(size_t size, size_t offset, size_t alignment, size_t length)
++{
++    return offset >= sizeof(AVDOVIMetadata) && offset <= size &&
++           offset % alignment == 0 && length <= size - offset;
++}
++
++static bool dv_fixed_word(AVRational value, int scale, int16_t *out)
++{
++    if (value.den <= 0)
++        return false;
++    int64_t scaled = (int64_t)value.num * scale;
++    if (scaled % value.den || scaled / value.den < INT16_MIN || scaled / value.den > INT16_MAX)
++        return false;
++    *out = scaled / value.den;
++    return true;
++}
++
++static bool dv_neutral_residual(const AVDOVIRpuDataHeader *head, const AVDOVIDataMapping *mapping)
++{
++    if (head->coef_log2_denom > 32 || mapping->nlq_method_idc != AV_DOVI_NLQ_LINEAR_DZ)
++        return false;
++    for (int i = 0; i < 3; i++) {
++        const AVDOVINLQParams *params = &mapping->nlq[i];
++        if (params->nlq_offset || params->linear_deadzone_slope || params->linear_deadzone_threshold ||
++            params->vdr_in_max != (UINT64_C(1) << head->coef_log2_denom))
++            return false;
++    }
++    return true;
++}
++
++static bool dv_display_metadata(const uint8_t *data, size_t size, bool fel,
++                                pleazyng_standard_dv_frame *output)
++{
++    if (!data || size < sizeof(AVDOVIMetadata) || (uintptr_t)data % _Alignof(AVDOVIMetadata))
++        return false;
++    const AVDOVIMetadata *meta = (const void *)data;
++    if (!dv_region(size, meta->header_offset, _Alignof(AVDOVIRpuDataHeader), sizeof(AVDOVIRpuDataHeader)) ||
++        !dv_region(size, meta->mapping_offset, _Alignof(AVDOVIDataMapping), sizeof(AVDOVIDataMapping)) ||
++        !dv_region(size, meta->color_offset, _Alignof(AVDOVIColorMetadata), sizeof(AVDOVIColorMetadata)) ||
++        !dv_region(size, meta->ext_block_offset, _Alignof(AVDOVIDmData), sizeof(AVDOVIDmData)) ||
++        meta->num_ext_blocks <= 0 || meta->num_ext_blocks > AV_DOVI_MAX_EXT_BLOCKS ||
++        meta->ext_block_size < sizeof(AVDOVIDmData) || meta->ext_block_size % _Alignof(AVDOVIDmData) ||
++        (size_t)meta->num_ext_blocks > (size - meta->ext_block_offset) / meta->ext_block_size)
++        return false;
++
++    const AVDOVIRpuDataHeader *head = av_dovi_get_header(meta);
++    const AVDOVIColorMetadata *color = av_dovi_get_color(meta);
++    const bool ipt = color->signal_color_space == 2;
++    if (head->vdr_bit_depth != 12 || color->signal_bit_depth != 12 ||
++        color->signal_full_range_flag != 1 || color->signal_chroma_format ||
++        (color->signal_color_space != 0 && !ipt) || color->signal_eotf != UINT16_MAX ||
++        color->signal_eotf_param0 || color->signal_eotf_param1 || color->signal_eotf_param2 ||
++        (ipt && !(head->vdr_rpu_profile == 0 && head->bl_video_full_range_flag &&
++                  head->disable_residual_flag && head->bl_bit_depth == 10)) ||
++        (!head->disable_residual_flag && !fel && !dv_neutral_residual(head, av_dovi_get_mapping(meta))))
++        return false;
++
++    for (int i = 0; i < 3; i++) {
++        AVRational offset = color->ycc_to_rgb_offset[i];
++        if (offset.den <= 0 || (ipt && !i ? offset.num != 0 :
++            (int64_t)offset.num * (i ? 2 : 16) != offset.den))
++            return false;
++    }
++    for (int i = 0; i < 9; i++) {
++        if (!dv_fixed_word(color->ycc_to_rgb_matrix[i], 8192, &output->opponent_to_rgb_q13[i]) ||
++            !dv_fixed_word(color->rgb_to_lms_matrix[i], 16384, &output->rgb_to_lms_q14[i]))
++            return false;
++    }
++    if (ipt)
++        output->flags |= PLEAZYNG_STANDARD_DV_IPT;
++    if (fel)
++        output->flags |= PLEAZYNG_STANDARD_DV_FEL_COMPOSED;
++    if (color->scene_refresh_flag)
++        output->flags |= PLEAZYNG_STANDARD_DV_SCENE_REFRESH;
++    output->source_min_pq = color->source_min_pq;
++    output->source_max_pq = color->source_max_pq;
++    output->source_diagonal = color->source_diagonal;
++
++    bool level1 = false;
++    for (int i = 0; i < meta->num_ext_blocks; ++i) {
++        const AVDOVIDmData *block = av_dovi_get_ext(meta, i);
++        switch (block->level) {
++        case 1:
++            if (level1)
++                return false;
++            level1 = true;
++            output->level1[0] = block->l1.min_pq;
++            output->level1[1] = block->l1.max_pq;
++            output->level1[2] = block->l1.avg_pq;
++            break;
++        case 2:
++            if (output->trim_count == PLEAZYNG_STANDARD_DV_MAX_TRIMS)
++                return false;
++            uint16_t *trim = output->trims[output->trim_count++];
++            trim[0] = block->l2.target_max_pq;
++            trim[1] = block->l2.trim_slope;
++            trim[2] = block->l2.trim_offset;
++            trim[3] = block->l2.trim_power;
++            trim[4] = block->l2.trim_chroma_weight;
++            trim[5] = block->l2.trim_saturation_gain;
++            trim[6] = (uint16_t)block->l2.ms_weight;
++            break;
++        case 5:
++            if (output->flags & PLEAZYNG_STANDARD_DV_ACTIVE_AREA)
++                return false;
++            output->flags |= PLEAZYNG_STANDARD_DV_ACTIVE_AREA;
++            output->active_area[0] = block->l5.left_offset;
++            output->active_area[1] = block->l5.right_offset;
++            output->active_area[2] = block->l5.top_offset;
++            output->active_area[3] = block->l5.bottom_offset;
++            break;
++        case 6:
++            // HDR10 mastering metadata does not enter the Standard DV wire DM.
++            break;
++        default:
++            // Preserve the authored look by rejecting unsupported extensions.
++            return false;
++        }
++    }
++    return level1;
++}
++
++#endif
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index 4fb00c3..4a312ba 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -50,6 +50,9 @@
+ #include "video/out/gpu/video_shaders.h"
+ #include "sub/osd.h"
+ #include "video.h"
++#ifdef PL_HAVE_PLEAZYNG_DOVI_OPPONENT
++#include "pleazyng_standard_dv.h"
++#endif
+ #include "video/out/vo.h"
+ 
+ #if HAVE_GL && defined(PL_HAVE_OPENGL)
+@@ -1478,6 +1481,71 @@ static void update_tm_viz(struct pl_color_map_params *params,
+ static void update_hook_opts_dynamic(struct pl_video *p, const struct pl_hook *hook,
+                                      const struct mp_image *mpi);
+ 
++#ifdef PL_HAVE_PLEAZYNG_DOVI_OPPONENT
++static bool same_decoded_picture(const struct mp_image *a, const struct mp_image *b)
++{
++    return a && b && a->bufs[0] && b->bufs[0] && a->pts == b->pts &&
++           a->bufs[0]->buffer == b->bufs[0]->buffer;
++}
++
++static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
++                               const struct pl_frame_mix *mix, pl_tex target,
++                               pleazyng_standard_dv_frame *output)
++{
++    const struct mp_image *current = frame->current;
++    if (!current || !current->dovi || !frame->frame_id ||
++        !isfinite(current->pts) || fabs(current->pts) > 1.0e9 ||
++        current->params.rotate || current->params.vflip ||
++        (current->fields & MP_IMGFIELD_INTERLACED) ||
++        current->params.p_w != current->params.p_h ||
++        current->w != target->params.w || current->h <= 0 || current->h > target->params.h)
++        return false;
++    for (int i = 0; i < mix->num_frames; ++i) {
++        const struct pl_frame *source = mix->frames[i];
++        const struct mp_image *mapped = source->user_data;
++        // Both the timestamp and the side-data owner must match the VO's
++        // chosen picture. An adjacent queue entry is never substituted.
++        if (!same_decoded_picture(mapped, current) || !mapped->dovi ||
++            mapped->dovi->buffer != current->dovi->buffer)
++            continue;
++        if (source->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION || !source->repr.dovi)
++            return false;
++        const bool fel = source->repr.dovi->nlq_active;
++        if (fel && (!source->enhancement_layer ||
++                    !same_decoded_picture(mapped->enhancement_layer, current->enhancement_layer)))
++            return false;
++        pleazyng_standard_dv_frame candidate = {
++            .size = sizeof(candidate),
++            .sequence = frame->frame_id,
++            .pts_ns = llround(current->pts * 1.0e9),
++            .width = current->w,
++            .height = target->params.h,
++        };
++        if (!dv_display_metadata(mapped->dovi->data, mapped->dovi->size, fel, &candidate))
++            return false;
++        const int pad = target->params.h - current->h;
++        const int top = pad / 2;
++        if (candidate.active_area[2] + candidate.active_area[3] >= current->h)
++            return false;
++        if (pad) {
++            candidate.flags |= PLEAZYNG_STANDARD_DV_ACTIVE_AREA;
++            candidate.active_area[2] += top;
++            candidate.active_area[3] += pad - top;
++        }
++        const int black = (candidate.flags & PLEAZYNG_STANDARD_DV_IPT) ? 0 : 256;
++        struct pl_frame picture = *source;
++        picture.crop = (pl_rect2df){0, 0, current->w, current->h};
++        picture.num_overlays = 0;
++        if (!pl_render_pleazyng_dovi_opponent(p->rr, &picture, target, top, current->h, black))
++            return false;
++        candidate.version = PLEAZYNG_STANDARD_DV_FRAME_VERSION;
++        *output = candidate;
++        return true;
++    }
++    return false;
++}
++#endif
++
+ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+                             const struct pl_swapchain_frame *target_frame,
+                             bool flip, const struct pl_video_target *display)
+@@ -1492,7 +1560,7 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+     const struct gl_video_opts *opts = p->opts_cache->opts;
+     bool will_redraw = frame->display_synced && frame->num_vsyncs > 1;
+     bool cache_frame = will_redraw || frame->still || p->paused;
+-    bool can_interpolate = opts->interpolation && frame->display_synced &&
++    bool can_interpolate = !display->standard_dv && opts->interpolation && frame->display_synced &&
+                            !frame->still && frame->num_frames > 1 && !p->paused;
+     double pts_offset = can_interpolate ? frame->ideal_frame_vsync : 0;
+     params.info_callback = info_callback;
+@@ -1709,6 +1777,14 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+             break;
+         }
+ 
++#ifdef PL_HAVE_PLEAZYNG_DOVI_OPPONENT
++        if (display->standard_dv) {
++            bool ok = render_standard_dv(p, frame, &mix, swframe.fbo, display->standard_dv);
++            pl_gpu_flush(gpu);
++            return ok;
++        }
++#endif
++
+         // Update source crop and overlays on all existing frames. We
+         // technically own the `pl_frame` struct so this is kosher. This could
+         // be partially avoided by instead flushing the queue on resizes, but
+@@ -1764,6 +1840,8 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+         for (int i = 0; i < pars->params.num_hooks; i++)
+             update_hook_opts_dynamic(p, p->hooks[i], frame->current);
+     }
++    if (display->standard_dv)
++        return false;
+ 
+     // Render frame
+     stats_time_start(p->stats, "render");
+diff --git a/video/out/gpu_next/video.h b/video/out/gpu_next/video.h
+index c6bcda4..eb0b097 100644
+--- a/video/out/gpu_next/video.h
++++ b/video/out/gpu_next/video.h
+@@ -13,6 +13,7 @@
+ #include <libplacebo/renderer.h>
+ #include <libplacebo/swapchain.h>
+ 
++#include "mpv/pleazyng_standard_dv_frame.h"
+ #include "misc/bstr.h"
+ #include "sub/osd.h"
+ #include "video/mp_image.h"
+@@ -37,6 +38,7 @@ struct pl_video_target {
+     bool hint_enabled;
+     bool color_overridden;
+     bool color_known; // The host supplied a known target transfer function.
++    pleazyng_standard_dv_frame *standard_dv;
+ };
+ 
+ // The caller owns the context, log and GPU, which must outlive the renderer.
