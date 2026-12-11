@@ -1,0 +1,15 @@
+Subject: [Linux] Install the paired Standard Dolby Vision render declaration
+
+Expose the frame declaration to the installed-prefix decoder smoke test.
+
+---
+diff --git a/meson.build b/meson.build
+index 93f68c7..a6a7edd 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1864,3 +1864,4 @@ if get_option('libmpv')
+                'include/mpv/render_gl.h', 'include/mpv/stream_cb.h',
+-               'include/mpv/plezy_audio_tap.h']
++               'include/mpv/plezy_audio_tap.h',
++               'include/mpv/pleazyng_standard_dv_frame.h']
+     install_headers(headers, subdir: 'mpv')

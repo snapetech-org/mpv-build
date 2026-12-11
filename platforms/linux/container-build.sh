@@ -47,6 +47,7 @@ fi
 #   mpv            libdisplay-info-dev libdrm-dev libwayland-dev
 #                  wayland-protocols libxkbcommon-dev libegl-dev libgl-dev
 #                  libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
+#   DV smoke       libepoxy-dev libegl-mesa0 libgl1-mesa-dri (surfaceless GLES)
 #                  liblua5.2-dev libmujs-dev liblcms2-dev
 DEPS='
 build-essential git curl ca-certificates python3 pkg-config
@@ -56,6 +57,7 @@ libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev
 libgnutls28-dev libunistring-dev libva-dev
 libdisplay-info-dev libdrm-dev libvulkan-dev libwayland-dev wayland-protocols
 libxkbcommon-dev libegl-dev libgl-dev libgbm-dev
+libepoxy-dev libegl-mesa0 libgl1-mesa-dri
 libasound2-dev libpulse-dev libpipewire-0.3-dev
 liblua5.2-dev libmujs-dev liblcms2-dev
 '
@@ -87,6 +89,14 @@ if [ -n "${KEY:-}" ]; then
   LD_LIBRARY_PATH="$dsp_prefix/lib:$dsp_prefix/lib/$(gcc -dumpmachine):${LD_LIBRARY_PATH:-}" python3 scripts/codec_disc_smoke.py "$dsp_library" --kind cdda --output "$inventory_dir/codec-playback-cdda-${ARCH:-$(uname -m)}.json"
   LD_LIBRARY_PATH="$dsp_prefix/lib:$dsp_prefix/lib/$(gcc -dumpmachine):${LD_LIBRARY_PATH:-}" python3 scripts/codec_reference_smoke.py "$dsp_library" --with-jpegxl --with-evc-timeline --output "$inventory_dir/codec-playback-reference-${ARCH:-$(uname -m)}.json"
   LD_LIBRARY_PATH="$dsp_prefix/lib:$dsp_prefix/lib/$(gcc -dumpmachine):${LD_LIBRARY_PATH:-}" python3 scripts/lcevc_playback_smoke.py "$dsp_library" --output "$inventory_dir/codec-playback-lcevc-${ARCH:-$(uname -m)}.json"
+  # Execute the exact library that goes into the archive. Checking the
+  # private ABI marker alone cannot catch a broken frame-to-metadata adapter.
+  cc -std=c11 -Wall -Wextra -Werror -I "$dsp_prefix/include" \
+    scripts/test_standard_dv_engine.c "$dsp_library" $(pkg-config --cflags --libs epoxy) \
+    -Wl,-rpath-link,"$dsp_prefix/lib" -o /tmp/standard-dv-smoke
+  EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+    LD_LIBRARY_PATH="$dsp_prefix/lib:$dsp_prefix/lib/$(gcc -dumpmachine):${LD_LIBRARY_PATH:-}" \
+    timeout 30 /tmp/standard-dv-smoke scripts/fixtures/standard-dv-p81-cm4.hevc
   bash platforms/linux/package.sh
 fi
 '

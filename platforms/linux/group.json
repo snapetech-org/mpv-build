@@ -7,6 +7,8 @@
     "platforms/linux/container-build.sh",
     "scripts/symbols.py",
     "scripts/check_music_dsp_filters.py",
+    "scripts/test_standard_dv_engine.c",
+    "scripts/fixtures/standard-dv-p81-cm4.hevc",
     "scripts/inspect_pcm_package.py",
     "scripts/codec_inventory.py",
     "scripts/codec_playback_smoke.py",
