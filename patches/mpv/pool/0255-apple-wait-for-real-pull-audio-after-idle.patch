@@ -1,0 +1,36 @@
+From: Pleazyng maintainers
+Subject: [PATCH] ao: wait for the first pull after a CoreAudio restart
+
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -498,10 +498,27 @@
+                 mp_mutex_unlock(&p->lock);
+             }
+         } else {
+-            if (paused)
++            if (paused) {
+                 ao->driver->reset(ao);
+-            else
++            } else {
++                // AudioUnit and CoreAudio start asynchronously after idle.
++                // A callback updates end_time_ns only for real samples.
++                // Leave the callback and the driver free to take the lock.
++                mp_mutex_lock(&p->lock);
++                int64_t before = p->end_time_ns;
++                mp_mutex_unlock(&p->lock);
+                 ao->driver->start(ao);
++                int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(250);
++                for (;;) {
++                    mp_mutex_lock(&p->lock);
++                    bool pending = p->streaming && p->playing && !p->paused &&
++                                   p->end_time_ns == before;
++                    mp_mutex_unlock(&p->lock);
++                    if (!pending || mp_time_ns() >= deadline)
++                        break;
++                    mp_sleep_ns(MP_TIME_MS_TO_NS(2));
++                }
++            }
+         }
+     }
+ 

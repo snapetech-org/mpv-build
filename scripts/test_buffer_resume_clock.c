@@ -47,6 +47,22 @@ static void get_dev_state(struct ao *ao, struct mp_pcm_state *state)
 }
 static void ao_wakeup(struct ao *ao) { (void)ao; }
 
+#ifdef TEST_PULL_RESTART
+static struct buffer_state *waiting;
+static int64_t callback_at;
+static void mp_sleep_ns(int64_t duration)
+{
+    now_ns += duration;
+    if (callback_at && now_ns >= callback_at) {
+        mp_mutex_lock(&waiting->lock);
+        waiting->end_time_ns = now_ns + MP_TIME_MS_TO_NS(35);
+        mp_mutex_unlock(&waiting->lock);
+        callback_at = 0;
+    }
+}
+static void device_toggle(struct ao *ao) { (void)ao; }
+#endif
+
 #include "buffer_pause.inc"
 
 // The device takes this long to play again after the resume is asked for.
@@ -107,6 +123,24 @@ int main(void)
     ao_set_paused(&ao, false, false);
     assert(state.end_time_ns == resumed_at);
 
+#ifdef TEST_PULL_RESTART
+    // Simulate a stopped AudioUnit. A successful start acknowledges only
+    // the command. The first actual audio arrives later on a callback.
+    const struct ao_driver pull = {.start = device_toggle, .reset = device_toggle};
+    ao.driver = &pull;
+    waiting = &state;
+    ao_set_paused(&ao, true, false);
+    int64_t requested_at = now_ns;
+    callback_at = now_ns + MP_TIME_MS_TO_NS(74);
+    ao_set_paused(&ao, false, false);
+    assert(now_ns == requested_at + MP_TIME_MS_TO_NS(74));
+    assert(state.end_time_ns == now_ns + MP_TIME_MS_TO_NS(35));
+    ao_set_paused(&ao, true, false);
+    requested_at = now_ns;
+    ao_set_paused(&ao, false, false);
+    assert(now_ns == requested_at + MP_TIME_MS_TO_NS(250));
+    puts("PASS: reset-only pull resumes on data and a stalled callback is bounded");
+#endif
     assert(!pthread_mutex_destroy(&state.lock));
     puts("PASS: a hardware resume restarts the core's audio clock when the driver returns");
     return 0;

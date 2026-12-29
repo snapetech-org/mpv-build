@@ -8,7 +8,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 sed -n '/^void ao_set_paused(/,/^}/p' "$src" > "$tmp/buffer_pause.inc"
 sed -n '/^struct pause_pcm {/,/^struct buffer_state {/p' "$src" | sed '$d' > "$tmp/pcm.inc"
-cc -std=c11 -Wall -Wextra -pthread -I"$tmp" "$scripts/test_buffer_resume_clock.c" -o "$tmp/clock"
+flags=()
+if grep -q 'mp_sleep_ns' "$tmp/buffer_pause.inc"; then
+    flags+=(-DTEST_PULL_RESTART)
+fi
+cc -std=c11 -Wall -Wextra "${flags[@]}" -pthread -I"$tmp" "$scripts/test_buffer_resume_clock.c" -o "$tmp/clock"
 "$tmp/clock"
 cc -std=c11 -Wall -Wextra -Werror -I"$tmp" "$scripts/test_pause_pcm.c" -lm -o "$tmp/pcm"
 "$tmp/pcm"
