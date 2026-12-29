@@ -1,0 +1,135 @@
+Subject: [PATCH] windows: offer matched GPU-next DV frames to the embedded fullscreen presenter
+
+Preserve the normal swapchain for recovery. Require the application to
+accept the frame over a synchronous, versioned callback before download.
+---
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index b204283..368978b 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -120,5 +120,23 @@ struct hwdec_slot {
+ };
+
++#if defined(_WIN32) && defined(PL_HAVE_PLEAZYNG_DOVI_OPPONENT)
++#include <windows.h>
++#define PZ_WIN_DV 1
++// A callback on the embedding executable, never loaded from an external path.
++// Query returns a generation cookie tied to this VO and the registered HWND.
++// Submit borrows the samples only for the duration of the call.
++typedef uint64_t (__cdecl *dv_host_fn)(uintptr_t, uint64_t, unsigned,
++        const pleazyng_standard_dv_frame_v2 *, const uint16_t *, size_t);
++#endif
++
+ struct pl_video {
++#ifdef PZ_WIN_DV
++    dv_host_fn dv_host;
++    uintptr_t dv_window;
++    uint64_t dv_cookie;
++    pl_tex dv_target;
++    uint16_t *dv_pixels;
++    size_t dv_capacity;
++#endif
+     struct mp_log *log;
+     struct mpv_global *global;
+@@ -1577,4 +1595,51 @@ static bool render_standard_dv(struct pl_video *p, const struct vo_frame *frame,
+ #endif
+
++#ifdef PZ_WIN_DV
++static void dv_release(struct pl_video *p)
++{
++    if (p->dv_cookie)
++        p->dv_host(p->dv_window, p->dv_cookie, 3, NULL, NULL, 0);
++}
++
++// Always keep the ordinary composited swapchain ready. It must never receive
++// the packed tunnel, even for one refresh during focus or monitor changes.
++static void dv_offer(struct pl_video *p, const struct vo_frame *frame,
++                     const struct pl_frame_mix *mix, const struct pl_frame *target)
++{
++    if (!p->dv_cookie)
++        return;
++    if (!frame->current || !frame->current->dovi || p->paused || frame->still ||
++        target->num_overlays || mix->num_frames != 1 || mix->frames[0]->num_overlays ||
++        p->pars->params.num_hooks)
++        goto release;
++    if (!p->dv_host(p->dv_window, p->dv_cookie, 1, NULL, NULL, 0))
++        return;
++    int w = target->planes[0].texture->params.w;
++    int h = target->planes[0].texture->params.h;
++    if (!((w == 3840 && h == 2160) || (w == 1920 && h == 1080)))
++        goto release;
++    pl_fmt fmt = pl_find_named_fmt(p->gpu, "rgba16");
++    if (!fmt || !pl_tex_recreate(p->gpu, &p->dv_target, pl_tex_params(
++            .w = w, .h = h, .format = fmt, .renderable = true, .host_readable = true)))
++        goto release;
++    pleazyng_standard_dv_frame_v2 result = {.frame.size = sizeof(result)};
++    if (!render_standard_dv(p, frame, mix, p->dv_target, &result.frame))
++        goto release;
++    size_t count = (size_t)w * h * 4;
++    if (count > p->dv_capacity) {
++        talloc_free(p->dv_pixels);
++        p->dv_pixels = talloc_size(p, count * sizeof(uint16_t));
++        p->dv_capacity = p->dv_pixels ? count : 0;
++    }
++    if (!p->dv_pixels || !pl_tex_download(p->gpu, pl_tex_transfer_params(
++            .tex = p->dv_target, .ptr = p->dv_pixels, .row_pitch = (size_t)w * 8)))
++        goto release;
++    if (p->dv_host(p->dv_window, p->dv_cookie, 2, &result, p->dv_pixels, count))
++        return;
++release:
++    dv_release(p);
++}
++#endif
++
+ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+                             const struct pl_swapchain_frame *target_frame,
+@@ -1883,4 +1948,7 @@ bool pl_video_render_frame(struct pl_video *p, struct vo_frame *frame,
+     }
+
++#ifdef PZ_WIN_DV
++    dv_offer(p, frame, &mix, &target);
++#endif
+     struct pl_frame ref_frame;
+     pl_frames_infer_mix(p->rr, &mix, &target, &ref_frame);
+@@ -2384,4 +2452,9 @@ void pl_video_uninit(struct pl_video *p)
+         return;
+
++#ifdef PZ_WIN_DV
++    dv_release(p);
++    if (p->dv_target)
++        pl_tex_destroy(p->gpu, &p->dv_target);
++#endif
+     // Drain any in-flight uploads.
+     if (p->gpu)
+@@ -2944,4 +3017,14 @@ void pl_video_configure_queue(struct pl_video *p, struct vo *vo)
+ {
+     pl_options pars = p->pars;
++#ifdef PZ_WIN_DV
++    if (!p->dv_host && vo->opts->WinID > 0) {
++        FARPROC symbol = GetProcAddress(GetModuleHandleW(NULL), "PleazyngStandardDvV1");
++        if (symbol) {
++            memcpy(&p->dv_host, &symbol, sizeof(p->dv_host));
++            p->dv_window = (uintptr_t)vo->opts->WinID;
++            p->dv_cookie = p->dv_host(p->dv_window, 0, 0, NULL, NULL, 0);
++        }
++    }
++#endif
+     // Request as many frames as required from the decoder, depending on the
+     // speed VPS/FPS ratio libplacebo may need more frames. Request frames up to
+@@ -2959,4 +3042,7 @@ void pl_video_configure_queue(struct pl_video *p, struct vo *vo)
+ void pl_video_reset(struct pl_video *p)
+ {
++#ifdef PZ_WIN_DV
++    dv_release(p);
++#endif
+     p->want_seek_reset = true;
+ }
+@@ -2964,4 +3050,8 @@ void pl_video_reset(struct pl_video *p)
+ bool pl_video_set_paused(struct pl_video *p, bool paused)
+ {
++#ifdef PZ_WIN_DV
++    if (paused)
++        dv_release(p);
++#endif
+     p->paused = paused;
+     return p->is_interpolated;

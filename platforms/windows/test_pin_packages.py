@@ -323,7 +323,10 @@ class PinPackagesTest(unittest.TestCase):
             "0091-http-bound-drain-and-check-redirect-authority.patch",
             "0084-fel-http-pace-reconnects-and-stop-at-a-final-4xx.patch",
             "0085-http-do-not-repeat-a-body-that-starts-over.patch",
-            "0901-fel-windows-libssh-host-key.patch"])
+            "0901-fel-windows-libssh-host-key.patch",
+            "0920-pleazyng-retain-dovi-display-extensions.patch"])
+        self.assertIn("0931-windows-standard-dv-host.patch", pin_packages.resolve_series(REPO, "mpv"))
+        self.assertIn("0910-pleazyng-dovi-opponent-render.patch", pin_packages.resolve_series(REPO, "libplacebo"))
         self.assertIn("0902-fel-ordered-audio-tap.patch", pin_packages.resolve_series(REPO, "mpv"))
         self.assertIn("0900-fel-reject-failed-composition.patch", pin_packages.resolve_series(REPO, "libplacebo"))
         self.assertIn("libplacebo", pin_packages.COMPONENTS)

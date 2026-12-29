@@ -29,3 +29,10 @@
 0250-ao-preserve-fresh-clock-on-resume.patch
 0253-wasapi-acknowledge-pause-and-restart.patch
 0266-player-try-the-dts-core-before-pcm.patch
+
+# Matched Windows VO and embedded display host. Keep the v2 frame ABI identical to Linux.
+0920-pleazyng-standard-dv-frame.patch
+0921-pleazyng-standard-dv-decoder-side-data.patch
+0922-pleazyng-standard-dv-display-extensions.patch
+0923-pleazyng-install-standard-dv-header.patch
+0931-windows-standard-dv-host.patch
