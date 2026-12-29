@@ -1,0 +1,252 @@
+Subject: [PATCH] vf_format: measure HDR10+ on compatible DV base pictures
+
+Preserve authored HDR10+ and exclude native playback and GPU and HLG surfaces.
+---
+diff --git a/video/filter/pleazyng_hdr10plus.h b/video/filter/pleazyng_hdr10plus.h
+new file mode 100644
+index 0000000..6fc4156
+--- /dev/null
++++ b/video/filter/pleazyng_hdr10plus.h
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++// Per-picture ST 2094-40 measurements. Only call for a decoded, unscaled,
++// limited-range BT.2020 NCL PQ compatibility picture. No readback from a GPU.
++#pragma once
++#include <math.h>
++#include <stdlib.h>
++#include <libavutil/mem.h>
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++#include <libavutil/buffer.h>
++#include <libavutil/dovi_meta.h>
++#include <libavutil/hdr_dynamic_metadata.h>
++#include <libavutil/intreadwrite.h>
++#include <libavutil/common.h>
++
++struct pz_hdr_meter {
++    unsigned linear[4096];
++    int64_t cooldown;
++    int overruns;
++};
++
++static double pz_pq_nits(double v)
++{
++    double p = pow(v, 32.0 / 2523);
++    return 10000 * pow(fmax(p - 3424.0 / 4096, 0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384.0 / 2610);
++}
++
++// Derive a monotone luminance-only shoulder from a compatible authored L2
++// target. This is an approximation, never a translation of RPU bytes. Do
++// not use a legacy trim for CM 4, a clipped target, or a malformed block.
++static void pz_map_trim(AVDynamicHDRPlus *hdr, const AVBufferRef *side, unsigned peak)
++{
++    if (!side || side->size < sizeof(AVDOVIMetadata) || peak < 1000)
++        return;
++    const AVDOVIMetadata *d = (const void *)side->data;
++    if (d->num_ext_blocks <= 0 || d->num_ext_blocks > 32 ||
++        d->ext_block_offset < sizeof(*d) || d->ext_block_offset > side->size ||
++        d->ext_block_offset % _Alignof(AVDOVIDmData) || d->ext_block_size < sizeof(AVDOVIDmData) ||
++        d->ext_block_size % _Alignof(AVDOVIDmData) ||
++        (size_t)d->num_ext_blocks > (side->size - d->ext_block_offset) / d->ext_block_size)
++        return;
++    const AVDOVIDmLevel2 *trim = NULL;
++    int target = 0;
++    for (int i = 0; i < d->num_ext_blocks; ++i) {
++        const AVDOVIDmData *b = av_dovi_get_ext(d, i);
++        if (b->level == 8 || b->level == 254)
++            return;
++        if (b->level != 2)
++            continue;
++        const AVDOVIDmLevel2 *t = &b->l2;
++        if (t->target_max_pq > 4095 || t->trim_slope > 4095 ||
++            t->trim_offset > 4095 || t->trim_power > 4095)
++            return;
++        int nits = lrint(pz_pq_nits(t->target_max_pq / 4095.0));
++        if (nits >= 400 && nits <= 1500 && 10u * nits < peak &&
++            (!trim || abs(nits - 1000) < abs(target - 1000))) {
++            trim = t;
++            target = nits;
++        }
++    }
++    if (!trim)
++        return;
++    // Keep black and diffuse white stable. Fit nine bounded Bezier controls
++    // above the knee in normalized linear MaxRGB. Values use A/341 L2 units.
++    AVHDRPlusColorTransformParams *p = &hdr->params[0];
++    const double scale = peak / (target * 10.0);
++    const double knee = 0.5 / scale;
++    const double slope = 0.5 + trim->trim_slope / 4096.0;
++    const double offset = trim->trim_offset / 4096.0 - 0.5;
++    const double power = 0.5 + trim->trim_power / 4096.0;
++    hdr->targeted_system_display_maximum_luminance = (AVRational){target, 1};
++    p->tone_mapping_flag = 1;
++    p->knee_point_x = (AVRational){lrint(4095*knee), 4095};
++    p->knee_point_y = (AVRational){2048, 4095};
++    p->num_bezier_curve_anchors = 9;
++    int last = 0;
++    for (int i = 0; i < 9; ++i) {
++        double x = (i+1) / 10.0, g = 2*scale - 1;
++        double y = x*g / (1+(g-1)*x);
++        double artistic = pow(av_clipd(slope*y + offset, 0, 1), power);
++        last = av_clip(lrint(1023 * (y + (artistic-y)*4*x*(1-x))), last, 1023);
++        p->bezier_curve_anchors[i] = (AVRational){last, 1023};
++    }
++}
++
++static AVBufferRef *pz_measure_hdr(struct pz_hdr_meter *m, int w, int h,
++                                  uint8_t *const *plane, const int *pitch,
++                                  bool p010, const AVBufferRef *dv)
++{
++    if (w < 2 || h < 2 || w > 8192 || h > 4320 || ((w|h)&1))
++        return NULL;
++    for (int c = 0; c < (p010 ? 2 : 3); c++)
++        if (!plane[c] || pitch[c] < (c && !p010 ? w : 2*w) || pitch[c] > 65536)
++            return NULL;
++    if (!m->linear[4095])
++        for (int i = 0; i < 4096; ++i)
++            m->linear[i] = lrint(10 * pz_pq_nits(i / 4095.0));
++
++    unsigned bins[4096] = {0}, pixels = w*h;
++    int max_code[3] = {0};
++    const int shift = p010 ? 6 : 0;
++    for (int row = 0; row < h; row += 2) {
++        const uint8_t *a = plane[0] + row*pitch[0], *b = a + pitch[0];
++        const uint8_t *u = plane[1] + row/2*pitch[1];
++        const uint8_t *v = p010 ? u+2 : plane[2] + row/2*pitch[2];
++        for (int x = 0; x < w; x += 2) {
++            int c = p010 ? 2*x : x;
++            int cb = AV_RL16(u+c) >> shift, cr = AV_RL16(v+c) >> shift;
++            int y[4] = {AV_RL16(a+2*x) >> shift, AV_RL16(a+2*x+2) >> shift,
++                        AV_RL16(b+2*x) >> shift, AV_RL16(b+2*x+2) >> shift};
++            if ((cb|cr|y[0]|y[1]|y[2]|y[3]) > 1023)
++                return NULL;
++            cb -= 512;
++            cr -= 512;
++            int rgb[3] = {27595*cr, -3069*cb-10692*cr, 35220*cb};
++            int dominant = FFMAX3(rgb[0], rgb[1], rgb[2]);
++            int high = FFMAX(FFMAX(y[0],y[1]), FFMAX(y[2],y[3]));
++            for (int i = 0; i < 3; ++i)
++                max_code[i] = FFMAX(max_code[i], av_clip(((high-64)*19147 + rgb[i] + 2048)>>12, 0, 4095));
++            for (int i = 0; i < 4; ++i)
++                ++bins[av_clip(((y[i]-64)*19147 + dominant + 2048)>>12, 0, 4095)];
++        }
++    }
++    size_t size;
++    AVDynamicHDRPlus *hdr = av_dynamic_hdr_plus_alloc(&size);
++    if (!hdr)
++        return NULL;
++    AVBufferRef *buf = av_buffer_create((uint8_t *)hdr, size, av_buffer_default_free, NULL, 0);
++    if (!buf) {
++        av_free(hdr);
++        return NULL;
++    }
++    hdr->itu_t_t35_country_code = 0xb5;
++    hdr->application_version = 1;
++    hdr->num_windows = 1;
++    hdr->targeted_system_display_maximum_luminance = (AVRational){0,1};
++    AVHDRPlusColorTransformParams *p = &hdr->params[0];
++    static const uint8_t pct[] = {1,5,10,25,50,75,90,95,99};
++    unsigned peak = m->linear[FFMAX3(max_code[0],max_code[1],max_code[2])];
++    for (int i = 0; i < 3; ++i)
++        p->maxscl[i] = (AVRational){m->linear[max_code[i]], 100000};
++    unsigned count = 0, bright = 0, i = 0;
++    uint64_t sum = 0;
++    for (int k = 0; k < 4096; ++k) {
++        if (!bins[k]) continue;
++        count += bins[k];
++        sum += (uint64_t)bins[k] * m->linear[k];
++        if (peak && 10*m->linear[k] >= peak*9) bright += bins[k];
++        while (i < sizeof(pct) && count*100u >= pixels*pct[i]) {
++            p->distribution_maxrgb[i].percentage = pct[i];
++            p->distribution_maxrgb[i].percentile = (AVRational){m->linear[k], 100000};
++            ++i;
++        }
++    }
++    p->num_distribution_maxrgb_percentiles = i;
++    p->average_maxrgb = (AVRational){(sum + pixels/2)/pixels, 100000};
++    p->fraction_bright_pixels = (AVRational){((uint64_t)bright*1000 + pixels/2)/pixels, 1000};
++    pz_map_trim(hdr, dv, peak);
++    return buf;
++}
+diff --git a/video/filter/vf_format.c b/video/filter/vf_format.c
+index 3eebe7b..f09672d 100644
+--- a/video/filter/vf_format.c
++++ b/video/filter/vf_format.c
+@@ -33,6 +33,9 @@
+ #include "filters/filter_internal.h"
+ #include "filters/user_filters.h"
+ #include "video/img_format.h"
++#include "video/fmt-conversion.h"
++#include "osdep/timer.h"
++#include "pleazyng_hdr10plus.h"
+ #include "video/mp_image.h"
+ 
+ #include "options/m_option.h"
+@@ -40,6 +43,7 @@
+ struct priv {
+     struct vf_format_opts *opts;
+     struct mp_autoconvert *conv;
++    struct pz_hdr_meter meter;
+ };
+ 
+ struct vf_format_opts {
+@@ -132,6 +136,50 @@ static inline void *get_side_data(const struct mp_image *mpi,
+     return NULL;
+ }
+ 
++// A source HDR10+ layer always wins. Never map hardware surfaces, guessed
++// transfer characteristics, SDR/HLG bases or the non-compatible Profile 5.
++static void measure_compatibility_frame(struct priv *priv, struct mp_image *img)
++{
++    if (!priv->opts->hdr10plus || priv->opts->convert ||
++        img->params.transfer_orig != PL_COLOR_TRC_PQ ||
++        img->params.primaries_orig != PL_COLOR_PRIM_BT_2020 ||
++        img->params.sys_orig != PL_COLOR_SYSTEM_BT_2020_NC ||
++        img->params.repr.levels != PL_COLOR_LEVELS_LIMITED ||
++        get_side_data(img, AV_FRAME_DATA_DYNAMIC_HDR_PLUS))
++        return;
++    enum AVPixelFormat fmt = imgfmt2pixfmt(img->imgfmt);
++    if (fmt != AV_PIX_FMT_YUV420P10LE && fmt != AV_PIX_FMT_P010LE)
++        return;
++    AVBufferRef *dv = NULL;
++    for (int i = 0; i < img->num_ff_side_data; ++i) {
++        if (img->ff_side_data[i].type == AV_FRAME_DATA_DOVI_METADATA)
++            dv = img->ff_side_data[i].buf;
++    }
++    if (!dv && !get_side_data(img, AV_FRAME_DATA_DOVI_RPU_BUFFER))
++        return;
++    struct pz_hdr_meter *m = &priv->meter;
++    int64_t start = mp_time_ns();
++    if (start < m->cooldown)
++        return;
++    AVBufferRef *data = pz_measure_hdr(m, img->w, img->h, img->planes,
++                                       img->stride, fmt == AV_PIX_FMT_P010LE, dv);
++    if (!data)
++        return;
++    // Prefer stable HDR10 to alternating metadata on sustained overload.
++    int64_t elapsed = mp_time_ns() - start;
++    m->overruns = elapsed > 12000000 ? m->overruns + 1 : 0;
++    if (m->overruns >= 3) {
++        m->cooldown = INT64_MAX;
++        av_buffer_unref(&data);
++        return;
++    }
++    struct mp_ff_side_data sd = {
++        .type = AV_FRAME_DATA_DYNAMIC_HDR_PLUS,
++        .buf = data,
++    };
++    MP_TARRAY_APPEND(NULL, img->ff_side_data, img->num_ff_side_data, sd);
++}
++
+ static void vf_format_process(struct mp_filter *f)
+ {
+     struct priv *priv = f->priv;
+@@ -179,6 +227,7 @@ static void vf_format_process(struct mp_filter *f)
+ 
+         if (!priv->opts->dovi) {
+             mp_image_params_restore_dovi_mapping(&img->params);
++            measure_compatibility_frame(priv, img);
+             // Map again to strip any DV metadata set to common fields.
+             img->params.color.hdr = (struct pl_hdr_metadata){0};
+             pl_map_hdr_metadata(&img->params.color.hdr, &(struct pl_av_hdr_metadata) {

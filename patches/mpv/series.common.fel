@@ -33,3 +33,4 @@
 0265-demux-playlist-one-variant-of-an-hls-master.patch
 0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch
 0264-sd-ass-detect-right-to-left-subtitles-in-logical-order.patch
+0930-pleazyng-hdr10plus-compatibility.patch
