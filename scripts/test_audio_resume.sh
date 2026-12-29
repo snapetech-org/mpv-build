@@ -9,6 +9,9 @@ trap 'rm -rf "$tmp"' EXIT
 sed -n '/^void ao_set_paused(/,/^}/p' "$src" > "$tmp/buffer_pause.inc"
 sed -n '/^struct pause_pcm {/,/^struct buffer_state {/p' "$src" | sed '$d' > "$tmp/pcm.inc"
 flags=()
+if grep -q '^bool ao_has_pause_replay(' "$src"; then
+    flags+=(-DTEST_PUSH_RESTART)
+fi
 if grep -q 'mp_sleep_ns' "$tmp/buffer_pause.inc"; then
     flags+=(-DTEST_PULL_RESTART)
 fi

@@ -1,0 +1,85 @@
+From: Pleazyng maintainers
+Subject: [PATCH] linux: recover a failed device restart and expose PCM replay
+
+If the device paused but fails its matching resume, there will be no
+space in the frozen hardware queue. Reset it and let the normal PCM
+recovery feed the saved samples. Signal a failed PulseAudio uncork to
+the existing reload mechanism. Clients using an older engine can skip
+their seek fallback once the active output has native queue replay.
+
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -332,4 +332,11 @@
+     }
+     return r;
++}
++
++bool ao_has_pause_replay(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++    // Allocated once in init_buffer_post and owned for the AO lifetime.
++    return p->history.data != NULL;
+ }
+ 
+@@ -463,6 +470,11 @@
+     } else if (p->playing && p->paused && !paused) {
+         if (ao->driver->write) {
+-            if (p->hw_paused)
+-                ao->driver->set_pause(ao, false);
++            if (p->hw_paused && !ao->driver->set_pause(ao, false)) {
++                // A successful pause does not guarantee a successful
++                // restart. Keep the pre-pause delay for the write thread.
++                ao->driver->reset(ao);
++                p->streaming = false;
++                p->recover_pause = !ao->untimed;
++            }
+             p->hw_paused = false;
+         } else {
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -96,4 +96,5 @@
+ int ao_control(struct ao *ao, enum aocontrol cmd, void *arg);
+ void ao_set_gain(struct ao *ao, float gain);
++bool ao_has_pause_replay(struct ao *ao);
+ double ao_get_delay(struct ao *ao);
+ void ao_reset(struct ao *ao);
+diff --git a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -1860,4 +1860,11 @@
+     MPContext *mpctx = ctx;
+     return m_property_strdup_ro(action, arg, mpctx->ao ? ao_get_name(mpctx->ao) : NULL);
++}
++
++static int mp_property_ao_pause_replay(void *ctx, struct m_property *p,
++                                       int action, void *arg)
++{
++    MPContext *mpctx = ctx;
++    return m_property_bool_ro(action, arg, mpctx->ao && ao_has_pause_replay(mpctx->ao));
+ }
+ 
+@@ -4441,4 +4448,5 @@
+     {"audio-device-list", mp_property_audio_devices},
+     {"current-ao", mp_property_ao},
++    {"ao-pause-replay", mp_property_ao_pause_replay},
+ 
+     // Video
+@@ -4600,5 +4608,5 @@
+     E(MPV_EVENT_AUDIO_RECONFIG, "audio-format", "audio-codec", "audio-bitrate",
+       "samplerate", "channels", "audio", "volume", "volume-gain", "mute",
+-      "current-ao", "audio-codec-name", "audio-params", "track-list", "current-tracks",
++      "ao-pause-replay", "current-ao", "audio-codec-name", "audio-params", "track-list", "current-tracks",
+       "audio-out-params", "volume-max", "volume-gain-min", "volume-gain-max", "mixer-active"),
+     E(MPV_EVENT_SEEK, "seeking", "core-idle", "eof-reached"),
+diff --git a/audio/out/ao_pulse.c b/audio/out/ao_pulse.c
+--- a/audio/out/ao_pulse.c
++++ b/audio/out/ao_pulse.c
+@@ -509,4 +509,6 @@
+         GENERIC_ERR_MSG("pa_stream_cork() failed");
+         priv->playing = false;
++        if (!pause)
++            ao_request_reload(ao);
+     }
+     pa_threaded_mainloop_unlock(priv->mainloop);

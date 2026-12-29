@@ -18,7 +18,7 @@ static int64_t now_ns;
 static int64_t mp_time_ns(void) { return now_ns; }
 
 // The members ao_set_paused touches, with buffer.c's names.
-struct mp_pcm_state { int unused; };
+struct mp_pcm_state { int saved; };
 struct buffer_state {
     mp_mutex lock;
     bool playing, paused, streaming, hw_paused, recover_pause;
@@ -42,8 +42,8 @@ static bool ao_is_playing(struct ao *ao) { return ao->buffer_state->playing; }
 static void ao_drain(struct ao *ao) { (void)ao; assert(!"no drain on a pause without eof"); }
 static void get_dev_state(struct ao *ao, struct mp_pcm_state *state)
 {
-    (void)ao; (void)state;
-    assert(!"a pull AO has no device state to save");
+    assert(ao->driver->write);
+    state->saved = 1;
 }
 static void ao_wakeup(struct ao *ao) { (void)ao; }
 
@@ -91,6 +91,22 @@ static bool set_pause(struct ao *ao, bool paused)
 }
 static void reset(struct ao *ao) { (void)ao; assert(!"a hardware pause does not reset"); }
 static void start(struct ao *ao) { (void)ao; assert(!"a hardware resume does not start"); }
+
+#ifdef TEST_PUSH_RESTART
+static int resets;
+static bool push_write(struct ao *ao, void **data, int samples)
+{
+    (void)ao; (void)data; (void)samples;
+    assert(!"pause must not write samples");
+    return false;
+}
+static bool reject_resume(struct ao *ao, bool paused)
+{
+    (void)ao;
+    return paused;
+}
+static void push_reset(struct ao *ao) { (void)ao; resets++; }
+#endif
 
 int main(void)
 {
@@ -140,6 +156,20 @@ int main(void)
     ao_set_paused(&ao, false, false);
     assert(now_ns == requested_at + MP_TIME_MS_TO_NS(250));
     puts("PASS: reset-only pull resumes on data and a stalled callback is bounded");
+#endif
+#ifdef TEST_PUSH_RESTART
+    // An ALSA device can suspend or disappear after accepting pause.
+    const struct ao_driver push = {.write = push_write, .set_pause = reject_resume,
+                                   .reset = push_reset};
+    ao.driver = &push;
+    ao_set_paused(&ao, true, false);
+    assert(state.hw_paused && state.prepause_state.saved && !resets);
+    ao_set_paused(&ao, false, false);
+    assert(!state.hw_paused && !state.streaming && state.recover_pause);
+    assert(state.prepause_state.saved && resets == 1);
+    ao_set_paused(&ao, false, false);
+    assert(resets == 1 && state.recover_pause);
+    puts("PASS: rejected push resume schedules queue replay exactly once");
 #endif
     assert(!pthread_mutex_destroy(&state.lock));
     puts("PASS: a hardware resume restarts the core's audio clock when the driver returns");

@@ -31,3 +31,4 @@
 0923-pleazyng-install-standard-dv-header.patch
 0250-ao-preserve-fresh-clock-on-resume.patch
 0252-pipewire-wait-for-resumed-data.patch
+0256-linux-recover-rejected-device-resume.patch

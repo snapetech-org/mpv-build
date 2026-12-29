@@ -24,3 +24,6 @@ python3 "$E" symbol "$video" "$workdir/restart.inc" --append --fn update_avsync_
 cc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -I"$workdir" \
     "$root/scripts/test_player_video_restart.c" -o "$workdir/test" -lm
 "$workdir/test"
+
+# Exercise the other half of A/V restart on the same resolved platform tree.
+bash "$root/scripts/test_audio_resume.sh" "$source_dir"
