@@ -933,8 +933,10 @@ def make_package_repo(directory):
     (lib / "src" / "glue.cpp").write_text("int glue;\n", encoding="utf-8")
     (lib / "build.gradle.kts").write_text("// build\n", encoding="utf-8")
     (lib / ".gitignore").write_text("/build/\n", encoding="utf-8")
-    # Directory sources are what git tracks or would track: the fixture is a
-    # repository, and the tracked set is committed.
+    # macOS on a network volume can leave AppleDouble files even after
+    # their source is deleted. Use the same exclusions as the checkout,
+    # outside lib so deleting the package's own .gitignore is still tested.
+    shutil.copyfile(root / ".gitignore", repo / ".gitignore")
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     return repo
@@ -973,6 +975,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (lib / "src" / "new.kt").write_text("// new\n", encoding="utf-8")
     check(package_keys(repo)["mpv-android"] != before["mpv-android"], "an untracked source file counts")
     (lib / "src" / "new.kt").unlink()
+    (lib / "src" / "._new.kt").write_bytes(b"sidecar")
     (lib / "build").mkdir()
     (lib / "build" / "out.aar").write_text("output\n", encoding="utf-8")
     check(package_keys(repo) == before, "ignored build output is not source")
@@ -1061,6 +1064,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (repo / "platforms" / "android" / "lib" / "src" / "glue.cpp").unlink()
     (repo / "platforms" / "android" / "lib" / "build.gradle.kts").unlink()
     (repo / "platforms" / "android" / "lib" / ".gitignore").unlink()
+    (repo / "platforms" / "android" / "lib" / "._src").write_bytes(b"sidecar")
     result = run(repo, "keys", "--platform-group", "android", expect=1)
     check("holds no files" in result.stderr, "an empty source directory is rejected")
     print("package artifacts: malformed definitions are rejected loudly")
