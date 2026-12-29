@@ -1232,7 +1232,7 @@ enum ArchType: String, CaseIterable {
         // NSBundleExecutableArchitectureARM64
         if architecture == 0x0100_000C, self == .arm64 {
             return true
-        } else if architecture == NSBundleExecutableArchitectureX86_64, self == .x86_64 {
+        } else if architecture == 0x0100_0007, self == .x86_64 {
             return true
         }
         return false
