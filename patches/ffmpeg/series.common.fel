@@ -14,3 +14,12 @@
 # many streams together (upstream edde746/mpv-build 0043): a film with dozens
 # of subtitle tracks no longer stalls the open for tens of seconds on 32-bit ARM.
 0043-seek-rescale-index-timestamps-once.patch
+0045-hevc-index-the-collocated-motion-field-by-its-own-sps.patch
+0046-hevc-reject-a-second-layer-with-id-0.patch
+0082-fel-http-content-range-without-a-last-byte.patch
+0083-http-unknown-length-clean-eof-is-eof.patch
+0086-hls-reuse-connections-behind-a-callers-own-stream.patch
+0090-dashdec-leave-libxml2s-global-state-alone.patch
+0091-http-bound-drain-and-check-redirect-authority.patch
+0084-fel-http-pace-reconnects-and-stop-at-a-final-4xx.patch
+0085-http-do-not-repeat-a-body-that-starts-over.patch

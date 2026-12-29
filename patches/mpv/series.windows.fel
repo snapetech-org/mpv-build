@@ -28,3 +28,4 @@
 0181-desktop-pme-native-depth-uhd.patch
 0250-ao-preserve-fresh-clock-on-resume.patch
 0253-wasapi-acknowledge-pause-and-restart.patch
+0266-player-try-the-dts-core-before-pcm.patch

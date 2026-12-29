@@ -1,0 +1,62 @@
+From: Codex <codex@openai.com>
+Subject: [PATCH] bound the total HTTP drain and keep the redirect authority check
+
+Ported onto the shared HTTP implementation after 0083. Retain the fork's
+cross-origin guard, including redirects between ports. Bound EAGAIN as well
+as slow successful reads, so a trickle cannot hold a seek indefinitely.
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/9d5e8c3ca9e5ca271f92b15f5c912637dd941eb6 (patches/ffmpeg/pool/0081-http-reuse-a-connection-only-when-safe.patch)
+Ported-by: Codex (onto FFmpeg 9.0.2 and 46f23be8b197, incorporating 4ed78222995853a87fbd3aaf3ec2edca76ee5247)
+
+diff --git a/libavformat/http.c b/libavformat/http.c
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -2160,8 +2160,7 @@
+ 
+ /* Read and drop the rest of the reply in progress, so that the connection can
+  * take the next request. Gives up, for the caller to connect anew, once the
+- * connection has delivered nothing for about two round trips: waiting longer
+- * for a stalled or dead peer costs more than the connection it would save. */
++ * connection has stalled for two round trips, or spent four on the drain. */
+ static int http_drain(URLContext *h, uint64_t remaining)
+ {
+     HTTPContext *s = h->priv_data;
+@@ -2169,9 +2168,11 @@
+     int stall_ms = av_clip64(2 * s->max_latency / 1000, 50, 500);
+     int fd = ffurl_get_file_handle(s->hd);
+     int waited = 0, ret = 0;
++    int64_t deadline = av_gettime_relative() + 2000LL * stall_ms;
+ 
+     s->hd->flags |= AVIO_FLAG_NONBLOCK;
+-    while (remaining) {
++    while (remaining && av_gettime_relative() < deadline &&
++           !ff_check_interrupt(&h->interrupt_callback)) {
+         ret = ffurl_read(s->hd, discard, FFMIN(remaining, sizeof(discard)));
+         if (ret > 0) {
+             remaining -= ret;
+@@ -2521,11 +2522,21 @@
+         if (!new_uri)
+             return AVERROR(ENOMEM);
+         s->location = new_uri;
+-        /* The connection is one to the redirect's target. The request for the
+-         * original uri may only go out on it if the redirect is remembered
+-         * and leads there again. */
++        /* An uncached redirect must be requested again. Keep its socket
++         * only for exactly the same scheme, credentials, host and port.
++         * Do not compare truncated host buffers or follow a cached chain
++         * to a different authority on this connection. */
+         cached = redirect_cache_get(s);
+         same_server = cached && !strcmp(cached, target);
++        if (!cached) {
++            URLComponents a, b;
++            same_server = ff_url_decompose(&a, s->location, NULL) >= 0 &&
++                          ff_url_decompose(&b, target, NULL) >= 0 &&
++                          URL_COMPONENT_HAVE(a, scheme) && URL_COMPONENT_HAVE(a, host) &&
++                          URL_COMPONENT_HAVE(b, scheme) && URL_COMPONENT_HAVE(b, host) &&
++                          a.path - a.url == b.path - b.url &&
++                          !memcmp(a.url, b.url, a.path - a.url);
++        }
+         av_free(target);
+     }
+ 

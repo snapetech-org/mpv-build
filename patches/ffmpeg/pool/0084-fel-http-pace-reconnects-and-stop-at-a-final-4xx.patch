@@ -1,0 +1,354 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:00:00 +0100
+Subject: [PATCH] avformat/http: pace the reconnects, stop at a final 4xx
+
+The waits between two attempts to reconnect double without a limit, and
+reconnect_delay_max only says from which wait on to give up. Options that
+outlast the restart of a media server (minutes) therefore end up waiting
+minutes themselves: a server that came back after 35 s was read again
+after 57 s.
+
+- New option reconnect_delay_cap, in seconds: the waits stop doubling
+  there. Many more attempts fit into the same time then, and one to a host
+  that is gone takes the connect timeout besides, so
+  reconnect_delay_total_max counts the time since the connection was lost,
+  attempts included, instead of the waits alone. The retries of a connect
+  (reconnect_on_network_error, reconnect_on_http_error) run inside those of
+  the read that lost its connection, and each of the outer ones used to
+  start the inner ones over: a budget of 8.5 minutes took more than an hour
+  to run out. With the cap both share the one outage. Default 0: the waits
+  and what ends them stay as they were.
+
+- After a drop, a 4xx ends the retries at once and is the error the read
+  returns. The session is gone; asking again took up to the whole budget,
+  and ended in EIO. 408 and 429 are asked again as before, as are 5xx and
+  any status that reconnect_on_http_error lists.
+
+- A 404 is asked again for the first 60 s of the outage if the resource was
+  read from before (and reconnect is set), by reads and by seeks: a reverse
+  proxy that finds its servers by itself (Traefik) answers 404 for one that
+  restarts, until it is registered again. On opening it stays final.
+
+- Retry-After is honored for a status that is not listed as well, as only
+  the retries of the read ask again for it. A value a reply left behind is
+  no longer applied to a later failure that sent none.
+
+- A reply after a failure is logged ("Reconnected at"), on the level of the
+  "HTTP error" and "Will reconnect" lines it ends: a program that reads those
+  can tell an error that was recovered from the one a file ended with.
+
+test_http_persistent.sh covers it (test_http_reconnect.c). None of this is
+upstream (master of 2026-12-23); it should go there, and this patch goes
+when the pin has it. Upstream's 412143cd64 changes http_open_cnx()'s
+arguments too.
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/63e68dd1b28e155987b75adfe8561ec68be62f47 (patches/ffmpeg/pool/0084-http-pace-reconnects-and-stop-at-a-final-4xx.patch)
+Ported-by: Codex (onto FFmpeg 46f23be8b197, preserving the clean chunked EOF check)
+---
+diff --git a/doc/protocols.texi b/doc/protocols.texi
+--- a/doc/protocols.texi
++++ b/doc/protocols.texi
+@@ -621,6 +621,12 @@
+ 
+ @item reconnect_delay_max
+ Set the maximum delay in seconds after which to give up reconnecting.
++
++@item reconnect_delay_cap
++Set the longest wait in seconds between two attempts to reconnect. The waits
++then stop doubling there, and @option{reconnect_delay_total_max} limits the time
++since the connection was lost, that of the attempts included. A longer wait a
++server asks for with Retry-After is still honored. Default 0, no such limit.
+ 
+ @item reconnect_max_retries
+ Set the maximum number of times to retry a connection. Default unset.
+diff --git a/libavformat/http.c b/libavformat/http.c
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -61,6 +61,9 @@
+ /* A connection that carried nothing for this long is not given another
+  * request: a server or a NAT may have dropped it without a word. */
+ #define MAX_REUSE_IDLE_US 4000000
++/* For how long of an outage a 404 is asked again, once the resource was read
++ * from: a reverse proxy (Traefik) answers one for a server that restarts. */
++#define MAX_NOT_FOUND_OUTAGE_US 60000000
+ #define HTTP_SINGLE   1
+ #define HTTP_MUTLI    2
+ #define MAX_DATE_LEN  19
+@@ -108,6 +111,7 @@
+     int reconnect_streamed;
+     int reconnect_max_retries;
+     int reconnect_delay_max;
++    int reconnect_delay_cap;
+     int reconnect_delay_total_max;
+     char *reconnect_on_http_error;
+     int listen;
+@@ -142,6 +146,8 @@
+     int nb_redirects;
+     int64_t sum_latency; /* divide by nb_requests */
+     int64_t max_latency;
++    int body_read; /* some of the resource's body was read */
++    int failed; /* a request or a read failed since the last reply */
+ 
+     /************************
+      * Per-connection state *
+@@ -234,6 +240,7 @@
+     { "reconnect_on_http_error", "list of http status codes to reconnect on", OFFSET(reconnect_on_http_error), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+     { "reconnect_streamed", "auto reconnect streamed / non seekable streams", OFFSET(reconnect_streamed), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, D },
+     { "reconnect_delay_max", "max reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_max), AV_OPT_TYPE_INT, { .i64 = 120 }, 0, UINT_MAX/1000/1000, D },
++    { "reconnect_delay_cap", "longest wait in seconds between two reconnects (0: they keep doubling); reconnect_delay_total_max then limits the whole outage", OFFSET(reconnect_delay_cap), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, UINT_MAX/1000/1000, D },
+     { "reconnect_max_retries", "the max number of times to retry a connection", OFFSET(reconnect_max_retries), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, D },
+     { "reconnect_delay_total_max", "max total reconnect delay in seconds after which to give up", OFFSET(reconnect_delay_total_max), AV_OPT_TYPE_INT, { .i64 = 256 }, 0, UINT_MAX/1000/1000, D },
+     { "respect_retry_after", "respect the Retry-After header when retrying connections", OFFSET(respect_retry_after), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, D },
+@@ -400,6 +407,47 @@
+     return av_match_list(http_code, s->reconnect_on_http_error, ',') > 0;
+ }
+ 
++/* Whether a 404 may only mean that the server is not back yet. */
++static int is_not_found_yet(HTTPContext *s, int err, int64_t outage_start)
++{
++    return err == AVERROR_HTTP_NOT_FOUND && s->reconnect && s->body_read &&
++           av_gettime_relative() - outage_start < MAX_NOT_FOUND_OUTAGE_US;
++}
++
++/* A 4xx says that asking again will not help, except for 408 and 429, and for
++ * those reconnect_on_http_error lists. (http_open_cnx() has asked again after a
++ * 404 for as long as is_not_found_yet().) */
++static int is_final_http_error(HTTPContext *s, int err)
++{
++    switch (err) {
++    case AVERROR_HTTP_BAD_REQUEST:
++    case AVERROR_HTTP_UNAUTHORIZED:
++    case AVERROR_HTTP_FORBIDDEN:
++    case AVERROR_HTTP_NOT_FOUND:
++    case AVERROR_HTTP_OTHER_4XX:
++        return s->http_code != 408 && !http_should_reconnect(s, err);
++    default:
++        return 0;
++    }
++}
++
++/* The wait that follows one of delay seconds. */
++static int next_reconnect_delay(HTTPContext *s, int delay)
++{
++    delay = 1 + 2 * delay;
++    return s->reconnect_delay_cap ? FFMIN(delay, s->reconnect_delay_cap) : delay;
++}
++
++/* Whether an outage used up reconnect_delay_total_max: with the waits so far,
++ * or, as capped waits allow many attempts that each take time as well, with
++ * all the time since it began. */
++static int reconnect_budget_spent(HTTPContext *s, int waited, int64_t outage_start)
++{
++    int64_t spent = s->reconnect_delay_cap
++                  ? (av_gettime_relative() - outage_start) / 1000000 : waited;
++    return spent > s->reconnect_delay_total_max;
++}
++
+ static char *redirect_cache_get(HTTPContext *s)
+ {
+     AVDictionaryEntry *re;
+@@ -460,8 +508,10 @@
+ 
+ /* Return non zero if error. With end_is_eof, the caller reports the end of a
+  * resource of unknown size as EOF, and the 416 that marks it is retried only
+- * if reconnect_on_http_error lists 416 by number. */
+-static int http_open_cnx(URLContext *h, AVDictionary **options, int end_is_eof)
++ * if reconnect_on_http_error lists 416 by number. outage_start is when the
++ * connection this one replaces failed, 0 if none did. */
++static int http_open_cnx(URLContext *h, AVDictionary **options, int end_is_eof,
++                         int64_t outage_start)
+ {
+     HTTPAuthType cur_auth_type, cur_proxy_auth_type;
+     HTTPContext *s = h->priv_data;
+@@ -500,14 +550,18 @@
+ 
+     off = s->off;
+     s->http_code = 0;
++    s->retry_after = 0;
+     ret = http_open_cnx_internal(h, options);
+     if (ret < 0) {
+-        if (!http_should_reconnect(s, ret) ||
++        if (!outage_start)
++            outage_start = av_gettime_relative();
++        s->failed = 1;
++        if (!(http_should_reconnect(s, ret) || is_not_found_yet(s, ret, outage_start)) ||
+             (end_is_eof && is_end_of_resource(s, ret, off) &&
+              !av_match_list("416", s->reconnect_on_http_error, ',')) ||
+             reconnect_delay > s->reconnect_delay_max ||
+             (s->reconnect_max_retries >= 0 && conn_attempts > s->reconnect_max_retries) ||
+-            reconnect_delay_total > s->reconnect_delay_total_max)
++            reconnect_budget_spent(s, reconnect_delay_total, outage_start))
+             goto fail;
+ 
+         /* Both fields here are in seconds. */
+@@ -525,7 +579,7 @@
+         if (ret != AVERROR(ETIMEDOUT))
+             goto fail;
+         reconnect_delay_total += reconnect_delay;
+-        reconnect_delay = 1 + 2 * reconnect_delay;
++        reconnect_delay = next_reconnect_delay(s, reconnect_delay);
+         s->nb_reconnects++;
+         conn_attempts++;
+ 
+@@ -580,6 +634,10 @@
+         auth_attempts         = 0;
+         goto redo;
+     }
++    /* The end of what "Will reconnect" and "HTTP error" began in the log. */
++    if (s->failed)
++        av_log(h, AV_LOG_WARNING, "Reconnected at %"PRIu64".\n", off);
++    s->failed = 0;
+     return 0;
+ 
+ fail:
+@@ -645,6 +703,7 @@
+     s->oc_filesize   = UINT64_MAX;
+     s->end_of_resource = 0;
+     s->icy_data_read = 0;
++    s->body_read = 0;
+ 
+     av_free(s->location);
+     s->location = av_strdup(uri);
+@@ -660,7 +719,7 @@
+         return ret;
+ 
+     av_log(s, AV_LOG_INFO, "Opening \'%s\' for %s\n", uri, h->flags & AVIO_FLAG_WRITE ? "writing" : "reading");
+-    ret = http_open_cnx(h, &options, 0);
++    ret = http_open_cnx(h, &options, 0, 0);
+     av_dict_free(&options);
+     return ret;
+ }
+@@ -871,7 +930,7 @@
+     if (s->listen) {
+         return http_listen(h, uri, flags, options);
+     }
+-    ret = http_open_cnx(h, options, 0);
++    ret = http_open_cnx(h, options, 0, 0);
+ bail_out:
+     if (ret < 0) {
+         av_dict_free(&s->chained_options);
+@@ -2095,6 +2154,7 @@
+     }
+     if (len > 0) {
+         s->off += len;
++        s->body_read = 1;
+         if (s->chunksize > 0 && s->chunksize != UINT64_MAX) {
+             av_assert0(s->chunksize >= len);
+             s->chunksize -= len;
+@@ -2151,7 +2211,8 @@
+     return 1;
+ }
+ 
+-static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
++static int64_t http_seek_internal(URLContext *h, int64_t off, int whence,
++                                  int force_reconnect, int64_t outage_start);
+ 
+ static int http_idle(HTTPContext *s)
+ {
+@@ -2200,6 +2261,7 @@
+     int reconnect_delay = 0;
+     int reconnect_delay_total = 0;
+     int conn_attempts = 1;
++    int64_t outage_start = 0;
+ 
+     if (s->end_of_resource)
+         return AVERROR_EOF;
+@@ -2232,6 +2294,9 @@
+                             (file_end != UINT64_MAX ||
+                              read_ret != AVERROR_EOF);
+ 
++        if (!outage_start)
++            outage_start = av_gettime_relative();
++
+         if (read_ret == AVERROR_EXIT)
+             break;
+         else if (read_ret == AVERROR(EAGAIN)) {
+@@ -2240,7 +2305,7 @@
+             if (s->willclose || http_idle(s))
+                 ffurl_closep(&s->hd);
+             s->initial_requests = 0; /* continue streaming uninterrupted from now on */
+-            read_ret = http_open_cnx(h, &options, 1);
++            read_ret = http_open_cnx(h, &options, 1, outage_start);
+             av_dict_free(&options);
+             if (read_ret == 0)
+                 goto retry;
+@@ -2256,6 +2321,9 @@
+         if (read_ret == AVERROR_EOF && s->chunkend && !s->reconnect_at_eof)
+             break;
+ 
++        if (is_final_http_error(s, read_ret))
++            break;
++
+         if (h->is_streamed && !s->reconnect_streamed)
+             break;
+ 
+@@ -2268,8 +2336,17 @@
+         }
+ 
+         if (reconnect_delay > s->reconnect_delay_max || (s->reconnect_max_retries >= 0 && conn_attempts > s->reconnect_max_retries) ||
+-            reconnect_delay_total > s->reconnect_delay_total_max)
++            reconnect_budget_spent(s, reconnect_delay_total, outage_start))
+             return AVERROR(EIO);
++
++        /* set by a reply to the last attempt that http_open_cnx() did not
++         * wait for, its status not being listed */
++        if (s->respect_retry_after && s->retry_after > 0) {
++            if (s->retry_after > s->reconnect_delay_max)
++                return AVERROR(EIO);
++            reconnect_delay = s->retry_after;
++            s->retry_after = 0;
++        }
+ 
+         av_log(h, AV_LOG_WARNING, "Will %s at %"PRIu64" in %d second(s), error=%s.\n", s->willclose ? "reconnect" : "retry",
+                s->off, reconnect_delay, av_err2str(read_ret));
+@@ -2277,9 +2354,10 @@
+         if (err != AVERROR(ETIMEDOUT))
+             return err;
+         reconnect_delay_total += reconnect_delay;
+-        reconnect_delay = 1 + 2*reconnect_delay;
++        reconnect_delay = next_reconnect_delay(s, reconnect_delay);
+         conn_attempts++;
+-        seek_ret = http_seek_internal(h, target, SEEK_SET, 1);
++        s->failed = 1;
++        seek_ret = http_seek_internal(h, target, SEEK_SET, 1, outage_start);
+         /* A failed reopen restored the old connection. Keep the reopen error
+          * instead of reading old_hd (which would turn e.g. HTTP 503 into EOF),
+          * and map a headerless EOF to EIO so unknown-length streams still
+@@ -2468,7 +2546,8 @@
+     return ret;
+ }
+ 
+-static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect)
++static int64_t http_seek_internal(URLContext *h, int64_t off, int whence,
++                                  int force_reconnect, int64_t outage_start)
+ {
+     HTTPContext *s = h->priv_data;
+     URLContext *old_hd = NULL;
+@@ -2566,7 +2645,7 @@
+             ffurl_closep(&s->hd);
+         }
+ 
+-        ret = http_open_cnx(h, &options, 1);
++        ret = http_open_cnx(h, &options, 1, outage_start);
+         if (ret >= 0 || http_end_of_resource(s, ret)) {
+             goto done;
+         } else {
+@@ -2580,7 +2659,7 @@
+         s->hd = NULL;
+     }
+ 
+-    if ((ret = http_open_cnx(h, &options, 1)) < 0 &&
++    if ((ret = http_open_cnx(h, &options, 1, outage_start)) < 0 &&
+         !http_end_of_resource(s, ret)) {
+         /* if it fails, continue on old connection if possible */
+         if (old_hd) {
+@@ -2611,7 +2690,7 @@
+ 
+ static int64_t http_seek(URLContext *h, int64_t off, int whence)
+ {
+-    return http_seek_internal(h, off, whence, 0);
++    return http_seek_internal(h, off, whence, 0, 0);
+ }
+ 
+ static int http_get_file_handle(URLContext *h)

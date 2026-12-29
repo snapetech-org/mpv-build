@@ -1,0 +1,46 @@
+From: edde746 <86283021+edde746@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:00:00 +0100
+Subject: [PATCH] sd_ass: a render without a time does not lose a change of size
+
+get_bitmaps() stores the OSD's size and margins, then returns early if there is
+no time to render for yet. The next render compared against the stored ones,
+found no change and left libass on the previous canvas: subtitles too large or
+too small and in the wrong place, until a seek or the next change of size.
+
+A VO that is replaced while a file opens does that. After a clip its container
+turns, played on a GL output, the next file's subtitles were drawn for the
+turned picture on the video plane: three times too large, partly outside it.
+
+A change now marks the renderer for configuration, which lasts until a render
+does it.
+
+test_sd_ass_resize.sh covers it. Not upstream (master of 2026-12-23).
+
+Originally-by: edde746 <86283021+edde746@users.noreply.github.com>
+Upstream: https://github.com/edde746/mpv-build/commit/63e68dd1b28e155987b75adfe8561ec68be62f47 (patches/mpv/pool/0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch)
+Ported-by: Codex (onto the fork's independent libass renderers after 0013)
+---
+diff --git a/sub/sd_ass.c b/sub/sd_ass.c
+--- a/sub/sd_ass.c
++++ b/sub/sd_ass.c
+@@ -860,8 +860,9 @@
+     ASS_Renderer *renderer = r->renderer;
+     struct sub_bitmaps *res = &(struct sub_bitmaps){0};
+ 
+-    // Always update the osd_res
+-    struct mp_osd_res old_osd = r->osd;
++    // Even a render without a timestamp must invalidate this canvas.
++    if (!osd_res_equals(r->osd, dim))
++        r->configured = false;
+     r->osd = dim;
+ 
+     if (pts == MP_NOPTS_VALUE || !renderer)
+@@ -884,7 +885,7 @@
+         if (isnormal(par))
+             scale *= par;
+     }
+-    if (!r->configured || !osd_res_equals(old_osd, r->osd)) {
++    if (!r->configured) {
+         configure_ass(sd, renderer, &dim, converted, track);
+         r->configured = true;
+     }

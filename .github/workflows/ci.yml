@@ -193,6 +193,19 @@ jobs:
                 subprocess.run(['bash', 'scripts/test_ass_pixel_ids.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sd_ass_seen_packets.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_raw_input_bytes.sh', str(dest)], check=True)
+                for test in ('sd_ass_resize', 'sub_rtl_order'):
+                  subprocess.run(['bash', f'scripts/test_{test}.sh', str(dest)], check=True)
+              if component == 'mpv' and group in ('linux', 'windows'):
+                subprocess.run(['bash', 'scripts/test_audio_dts_core_fallback.sh', str(dest)], check=True)
+              if component == 'mpv' and group == 'android':
+                for test in ('sub_redecode', 'demux_programs', 'demux_hls_master',
+                             'android_hdr_surface_metadata', 'gpu_padded_buffer'):
+                  subprocess.run(['bash', f'scripts/test_{test}.sh', str(dest)], check=True)
+                subprocess.run(['bash', 'scripts/test_codec_params_color.sh', str(dest),
+                                str(work / 'ffmpeg-android')], check=True)
+              if component == 'ffmpeg' and group == 'apple':
+                # The Apple HTTP patch is rebased separately from the FEL one.
+                subprocess.run(['bash', 'scripts/test_http_persistent.sh', str(dest)], check=True)
               if component == 'mpv' and group == 'apple':
                 # The player's half of the passthrough fallback: plain C, no
                 # Apple frameworks.

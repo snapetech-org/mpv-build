@@ -24,3 +24,12 @@
 0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
 0246-fel-sub-add-sub-fallback-font.patch
 0251-ao-retain-unplayed-pcm-across-reset.patch
+0251-vo-gpu-next-render-the-blended-subtitles-again-after-a-screenshot.patch
+0255-vo-gpu-next-destroy-a-dr-buffer-outside-the-lock.patch
+0256-csputils-target-gamut-auto-does-not-limit-the-gamut.patch
+0257-av-common-hand-a-decoder-the-containers-colour.patch
+0261-sub-keep-lines-that-still-show-for-a-redecode.patch
+0262-demux-lavf-start-with-a-program-that-has-video.patch
+0265-demux-playlist-one-variant-of-an-hls-master.patch
+0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch
+0264-sd-ass-detect-right-to-left-subtitles-in-logical-order.patch

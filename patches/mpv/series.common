@@ -97,3 +97,5 @@
 # (plezy#95).
 0246-sub-add-sub-fallback-font.patch
 0251-ao-retain-unplayed-pcm-across-reset.patch
+0263-sd-ass-a-render-without-a-time-keeps-a-change-of-size.patch
+0264-sd-ass-detect-right-to-left-subtitles-in-logical-order.patch
