@@ -95,6 +95,13 @@ with tempfile.TemporaryDirectory() as tmp:
     component = make_tree(tmp)
     run(tmp, "check")
 
+    # AppleDouble sidecars can appear beside component directories when the
+    # checkout or temporary tree is on a macOS-mounted network volume.
+    sidecar = Path(tmp) / "patches" / "._widget"
+    sidecar.write_bytes(b"AppleDouble metadata fixture\n")
+    run(tmp, "check")
+    sidecar.unlink()
+
     # a pool file no series references
     orphan = component / "pool" / "0004-orphan.patch"
     orphan.write_text("orphan\n", encoding="utf-8")

@@ -601,6 +601,11 @@ def cmd_check():
         return 1
 
     for component_dir in sorted(PATCHES_DIR.iterdir()):
+        # AppleDouble sidecars may be created when this tree lives on a
+        # macOS-mounted network volume. They describe filesystem metadata,
+        # not patch components, and must not make the series check fail.
+        if component_dir.name.startswith("._"):
+            continue
         if not component_dir.is_dir():
             problems.append(f"{component_dir}: stray file; expected component directories only")
             continue
