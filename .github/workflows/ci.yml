@@ -190,7 +190,6 @@ jobs:
               checked += 1
               if component == 'mpv':
                 subprocess.run(['bash', 'scripts/test_player_video_restart.sh', str(dest)], check=True)
-                subprocess.run(['bash', 'scripts/test_ass_pixel_ids.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_sd_ass_seen_packets.sh', str(dest)], check=True)
                 subprocess.run(['bash', 'scripts/test_demux_raw_input_bytes.sh', str(dest)], check=True)
                 for test in ('sd_ass_resize', 'sub_rtl_order'):
@@ -207,6 +206,8 @@ jobs:
                 # The Apple HTTP patch is rebased separately from the FEL one.
                 subprocess.run(['bash', 'scripts/test_http_persistent.sh', str(dest)], check=True)
               if component == 'mpv' and group == 'apple':
+                # The pixel-id region is introduced by the Apple-only series.
+                subprocess.run(['bash', 'scripts/test_ass_pixel_ids.sh', str(dest)], check=True)
                 # The player's half of the passthrough fallback: plain C, no
                 # Apple frameworks.
                 subprocess.run(['bash', 'scripts/test_audio_passthrough_fallback.sh', str(dest)], check=True)
