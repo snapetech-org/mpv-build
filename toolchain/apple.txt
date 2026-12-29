@@ -11,7 +11,7 @@
 # self-built library when the toolchain that produces the binaries changes in a
 # way that matters (SDK requirements for App Store submission, a codegen fix, a
 # miscompile).
-generation=1
+generation=2
 rust=1.99.0
 # FFmpeg 9 compiles its Vulkan shaders at build time with this host compiler.
 glslang=16.7.0
