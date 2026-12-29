@@ -314,6 +314,16 @@ assert 'version=2.103.3' in artifact_tools, "the verified runner CLI contract mu
 aar_script = (ROOT / "platforms/android/lib/build-aar.sh").read_text()
 assert aar_script.index('command -v "$tool"') < aar_script.index('./gradlew')
 
+tests = job_section(PUBLISH, "tests")
+test_dependencies = named_step(
+    tests, "Install native regression dependencies on hosted runner"
+)
+assert "if: inputs.runner_pool_tag != 'private'" in test_dependencies, (
+    "private Apple regression tests must use preinstalled dependencies"
+)
+test_preflight = named_step(tests, "Verify Apple SDK and native regression toolchain")
+assert "pkg-config --exists freetype2 fribidi harfbuzz libunibreak" in test_preflight
+
 apple = job_section(PUBLISH, "build-apple")
 assert "|| 'xcode-27'" in apple, "Apple builds retain hosted fallback"
 assert "inputs.runner_pool_tag == 'private'" in apple
@@ -333,7 +343,10 @@ assert "max-parallel: 6" in apple, "independent Apple platform builds must run i
 assert "options: [public, private]" in PUBLISH
 assert "# ng-runner-policy: hybrid-capacity-v1" in PUBLISH
 assert "apple_runner_pool:" not in PUBLISH, "native runner choice must not have a dead hosted-only override"
-assert "Install Apple build tools" in apple
+apple_install = named_step(apple, "Install Apple build tools on hosted runner")
+assert "if: inputs.runner_pool_tag != 'private'" in apple_install, (
+    "private Apple builds must use preinstalled tools and avoid Homebrew writes"
+)
 assert "        timeout-minutes: 60\n" in named_step(
     apple, "Build GPL version (${{ matrix.name }})"
 ), "each Apple source build must have a one-hour timeout"

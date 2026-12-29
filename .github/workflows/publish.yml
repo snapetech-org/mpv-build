@@ -88,7 +88,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install native regression dependencies
+      # Private Apple jobs share the host's Homebrew prefix with the owner.
+      # Use the preinstalled toolchain there; the following preflight checks it.
+      - name: Install native regression dependencies on hosted runner
+        if: inputs.runner_pool_tag != 'private'
         shell: bash
         run: |
           set -euo pipefail
@@ -481,7 +484,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Apple build tools
+      # Private Apple jobs use the host's provisioned Homebrew packages and
+      # must not try to write into its shared prefix.
+      - name: Install Apple build tools on hosted runner
+        if: inputs.runner_pool_tag != 'private'
         shell: bash
         run: |
           set -euo pipefail
