@@ -314,6 +314,15 @@ class PinPackagesTest(unittest.TestCase):
             "0048-libxevd-reset-for-seeking.patch", "0050-libdav2d-av2-playback.patch",
             "0081-fel-http-reuse-a-connection-only-when-safe.patch",
             "0043-seek-rescale-index-timestamps-once.patch",
+            "0045-hevc-index-the-collocated-motion-field-by-its-own-sps.patch",
+            "0046-hevc-reject-a-second-layer-with-id-0.patch",
+            "0082-fel-http-content-range-without-a-last-byte.patch",
+            "0083-http-unknown-length-clean-eof-is-eof.patch",
+            "0086-hls-reuse-connections-behind-a-callers-own-stream.patch",
+            "0090-dashdec-leave-libxml2s-global-state-alone.patch",
+            "0091-http-bound-drain-and-check-redirect-authority.patch",
+            "0084-fel-http-pace-reconnects-and-stop-at-a-final-4xx.patch",
+            "0085-http-do-not-repeat-a-body-that-starts-over.patch",
             "0901-fel-windows-libssh-host-key.patch"])
         self.assertIn("0902-fel-ordered-audio-tap.patch", pin_packages.resolve_series(REPO, "mpv"))
         self.assertIn("0900-fel-reject-failed-composition.patch", pin_packages.resolve_series(REPO, "libplacebo"))
