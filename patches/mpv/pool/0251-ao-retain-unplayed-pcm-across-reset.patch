@@ -5,7 +5,7 @@ Limit storage to one device buffer and 8 MiB per active output. Keep the
 original path for IEC data, hardware pull drivers and unbounded devices.
 
 diff --git a/audio/out/buffer.c b/audio/out/buffer.c
-index 277b524..cb73ada 100644
+index 277b524..64e4a83 100644
 --- a/audio/out/buffer.c
 +++ b/audio/out/buffer.c
 @@ -35,7 +35,48 @@
@@ -57,15 +57,30 @@ index 277b524..cb73ada 100644
      // Buffer and AO
      mp_mutex lock;
      mp_cond wakeup;
-@@ -310,6 +351,7 @@ double ao_get_delay(struct ao *ao)
+@@ -299,7 +340,13 @@ double ao_get_delay(struct ao *ao)
+     mp_mutex_lock(&p->lock);
+ 
+     double driver_delay;
+-    if (ao->driver->write) {
++    struct pause_pcm replay = p->history;
++    if (p->recover_pause && replay.data) {
++        // Reset emptied the device. Until the writer runs, count the same
++        // recoverable frames it will replay, without consuming them here.
++        pause_pcm_recover(&replay, p->prepause_state.delay, ao->samplerate);
++        driver_delay = 0;
++    } else if (ao->driver->write) {
+         struct mp_pcm_state state;
+         get_dev_state(ao, &state);
+         driver_delay = state.delay;
+@@ -310,6 +357,7 @@ double ao_get_delay(struct ao *ao)
      }
  
      int64_t pending = mp_async_queue_get_samples(p->queue);
-+    pending += p->history.remaining;
++    pending += replay.remaining;
      if (p->pending)
          pending += mp_aframe_get_size(p->pending);
  
-@@ -345,6 +387,7 @@ void ao_reset(struct ao *ao)
+@@ -345,6 +393,7 @@ void ao_reset(struct ao *ao)
      p->playing = false;
      p->recover_pause = false;
      p->hw_paused = false;
@@ -73,7 +88,7 @@ index 277b524..cb73ada 100644
      p->end_time_ns = 0;
  
      mp_mutex_unlock(&p->lock);
-@@ -557,6 +600,19 @@ bool init_buffer_post(struct ao *ao)
+@@ -557,6 +606,19 @@ bool init_buffer_post(struct ao *ao)
          mp_assert(ao->driver->get_state);
      }
  
@@ -93,7 +108,7 @@ index 277b524..cb73ada 100644
      mp_mutex_init(&p->lock);
      mp_cond_init(&p->wakeup);
  
-@@ -643,6 +699,8 @@ static bool ao_play_data(struct ao *ao)
+@@ -643,6 +705,8 @@ static bool ao_play_data(struct ao *ao)
  
      int samples = 0;
      bool got_eof = false;
@@ -102,7 +117,7 @@ index 277b524..cb73ada 100644
      if (ao->driver->write_frames) {
          TA_FREEP(&p->pending);
          samples = read_buffer(ao, NULL, 1, &got_eof, false);
-@@ -655,7 +713,15 @@ static bool ao_play_data(struct ao *ao)
+@@ -655,7 +719,15 @@ static bool ao_play_data(struct ao *ao)
          planes = (void **)mp_aframe_get_data_rw(p->temp_buf);
          mp_assert(planes);
  
@@ -119,7 +134,7 @@ index 277b524..cb73ada 100644
              samples = MPCLAMP(p->prepause_state.delay * ao->samplerate, 0, space);
              p->recover_pause = false;
              mp_aframe_set_silence(p->temp_buf, 0, space);
-@@ -670,8 +736,18 @@ static bool ao_play_data(struct ao *ao)
+@@ -670,8 +742,18 @@ static bool ao_play_data(struct ao *ao)
  
      if (samples) {
          MP_STATS(ao, "start ao fill");
