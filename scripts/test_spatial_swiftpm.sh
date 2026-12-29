@@ -133,5 +133,10 @@ PY
         echo "$platform: missing Swift runtime dependency" >&2
         exit 1
     fi
+    if ! grep 'libswiftCoreMedia.dylib' "$work/libraries.txt"; then
+        cat "$work/libraries.txt"
+        echo "$platform: missing CoreMedia Swift overlay dependency" >&2
+        exit 1
+    fi
     echo "$platform: Objective-C-only SwiftPM consumer linked the spatial sink and Swift runtime"
 done
