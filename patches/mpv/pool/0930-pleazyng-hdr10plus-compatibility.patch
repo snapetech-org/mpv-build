@@ -4,10 +4,10 @@ Preserve authored HDR10+ and exclude native playback and GPU and HLG surfaces.
 ---
 diff --git a/video/filter/pleazyng_hdr10plus.h b/video/filter/pleazyng_hdr10plus.h
 new file mode 100644
-index 0000000..6fc4156
+index 0000000..45a917e
 --- /dev/null
 +++ b/video/filter/pleazyng_hdr10plus.h
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,212 @@
 +// SPDX-License-Identifier: LGPL-2.1-or-later
 +// Per-picture ST 2094-40 measurements. Only call for a decoded, unscaled,
 +// limited-range BT.2020 NCL PQ compatibility picture. No readback from a GPU.
@@ -24,7 +24,19 @@ index 0000000..6fc4156
 +#include <libavutil/intreadwrite.h>
 +#include <libavutil/common.h>
 +
++struct pz_job {
++    int width, first, end;
++    uint8_t *const *planes;
++    const int *pitch;
++    bool p010, valid;
++    unsigned bins[4096];
++    int max_code[3];
++};
++
 +struct pz_hdr_meter {
++    int workers;
++    void *context;
++    void (*dispatch)(void *, struct pz_job *, int);
 +    unsigned linear[4096];
 +    int64_t cooldown;
 +    int overruns;
@@ -94,6 +106,40 @@ index 0000000..6fc4156
 +    }
 +}
 +
++static void pz_measure_rows(struct pz_job *job)
++{
++    const int w = job->width;
++    const int *pitch = job->pitch;
++    uint8_t *const *plane = job->planes;
++    int *max_code = job->max_code;
++    unsigned *bins = job->bins;
++    bool p010 = job->p010;
++    const int shift = p010 ? 6 : 0;
++    for (int row = job->first; row < job->end; row += 2) {
++        const uint8_t *a = plane[0] + row*pitch[0], *b = a + pitch[0];
++        const uint8_t *u = plane[1] + row/2*pitch[1];
++        const uint8_t *v = p010 ? u+2 : plane[2] + row/2*pitch[2];
++        for (int x = 0; x < w; x += 2) {
++            int c = p010 ? 2*x : x;
++            int cb = AV_RL16(u+c) >> shift, cr = AV_RL16(v+c) >> shift;
++            int y[4] = {AV_RL16(a+2*x) >> shift, AV_RL16(a+2*x+2) >> shift,
++                        AV_RL16(b+2*x) >> shift, AV_RL16(b+2*x+2) >> shift};
++            if ((cb|cr|y[0]|y[1]|y[2]|y[3]) > 1023)
++                return;
++            cb -= 512;
++            cr -= 512;
++            int rgb[3] = {27595*cr, -3069*cb-10692*cr, 35220*cb};
++            int dominant = FFMAX3(rgb[0], rgb[1], rgb[2]);
++            int high = FFMAX(FFMAX(y[0],y[1]), FFMAX(y[2],y[3]));
++            for (int i = 0; i < 3; ++i)
++                max_code[i] = FFMAX(max_code[i], av_clip(((high-64)*19147 + rgb[i] + 2048)>>12, 0, 4095));
++            for (int i = 0; i < 4; ++i)
++                ++bins[av_clip(((y[i]-64)*19147 + dominant + 2048)>>12, 0, 4095)];
++        }
++    }
++    job->valid = true;
++}
++
 +static AVBufferRef *pz_measure_hdr(struct pz_hdr_meter *m, int w, int h,
 +                                  uint8_t *const *plane, const int *pitch,
 +                                  bool p010, const AVBufferRef *dv)
@@ -107,31 +153,36 @@ index 0000000..6fc4156
 +        for (int i = 0; i < 4096; ++i)
 +            m->linear[i] = lrint(10 * pz_pq_nits(i / 4095.0));
 +
-+    unsigned bins[4096] = {0}, pixels = w*h;
-+    int max_code[3] = {0};
-+    const int shift = p010 ? 6 : 0;
-+    for (int row = 0; row < h; row += 2) {
-+        const uint8_t *a = plane[0] + row*pitch[0], *b = a + pitch[0];
-+        const uint8_t *u = plane[1] + row/2*pitch[1];
-+        const uint8_t *v = p010 ? u+2 : plane[2] + row/2*pitch[2];
-+        for (int x = 0; x < w; x += 2) {
-+            int c = p010 ? 2*x : x;
-+            int cb = AV_RL16(u+c) >> shift, cr = AV_RL16(v+c) >> shift;
-+            int y[4] = {AV_RL16(a+2*x) >> shift, AV_RL16(a+2*x+2) >> shift,
-+                        AV_RL16(b+2*x) >> shift, AV_RL16(b+2*x+2) >> shift};
-+            if ((cb|cr|y[0]|y[1]|y[2]|y[3]) > 1023)
-+                return NULL;
-+            cb -= 512;
-+            cr -= 512;
-+            int rgb[3] = {27595*cr, -3069*cb-10692*cr, 35220*cb};
-+            int dominant = FFMAX3(rgb[0], rgb[1], rgb[2]);
-+            int high = FFMAX(FFMAX(y[0],y[1]), FFMAX(y[2],y[3]));
-+            for (int i = 0; i < 3; ++i)
-+                max_code[i] = FFMAX(max_code[i], av_clip(((high-64)*19147 + rgb[i] + 2048)>>12, 0, 4095));
-+            for (int i = 0; i < 4; ++i)
-+                ++bins[av_clip(((y[i]-64)*19147 + dominant + 2048)>>12, 0, 4095)];
-+        }
++    unsigned pixels = w*h;
++    int count_jobs = m->dispatch && pixels >= 1500000 ? av_clip(m->workers, 1, 6) : 1;
++    struct pz_job *jobs = av_calloc(count_jobs, sizeof(*jobs));
++    if (!jobs)
++        return NULL;
++    for (int i = 0; i < count_jobs; ++i) {
++        jobs[i].first = 2 * (h/2*i/count_jobs);
++        jobs[i].end = 2 * (h/2*(i+1)/count_jobs);
++        jobs[i].width = w;
++        jobs[i].planes = plane;
++        jobs[i].pitch = pitch;
++        jobs[i].p010 = p010;
 +    }
++    if (count_jobs > 1)
++        m->dispatch(m->context, jobs, count_jobs);
++    else
++        pz_measure_rows(jobs);
++    unsigned bins[4096] = {0};
++    int max_code[3] = {0};
++    for (int i = 0; i < count_jobs; ++i) {
++        if (!jobs[i].valid) {
++            av_free(jobs);
++            return NULL;
++        }
++        for (int c = 0; c < 3; ++c)
++            max_code[c] = FFMAX(max_code[c], jobs[i].max_code[c]);
++        for (int k = 0; k < 4096; ++k)
++            bins[k] += jobs[i].bins[k];
++    }
++    av_free(jobs);
 +    size_t size;
 +    AVDynamicHDRPlus *hdr = av_dynamic_hdr_plus_alloc(&size);
 +    if (!hdr)
@@ -170,36 +221,61 @@ index 0000000..6fc4156
 +    return buf;
 +}
 diff --git a/video/filter/vf_format.c b/video/filter/vf_format.c
-index 3eebe7b..f09672d 100644
+index 3eebe7b..e16d8e7 100644
 --- a/video/filter/vf_format.c
 +++ b/video/filter/vf_format.c
-@@ -33,6 +33,9 @@
- #include "filters/filter_internal.h"
+@@ -34,4 +34,10 @@
  #include "filters/user_filters.h"
  #include "video/img_format.h"
 +#include "video/fmt-conversion.h"
 +#include "osdep/timer.h"
 +#include "pleazyng_hdr10plus.h"
++#include "misc/thread_pool.h"
++#include "misc/thread_tools.h"
++#include <libavutil/cpu.h>
  #include "video/mp_image.h"
- 
- #include "options/m_option.h"
-@@ -40,6 +43,7 @@
- struct priv {
+
+@@ -41,4 +47,5 @@ struct priv {
      struct vf_format_opts *opts;
      struct mp_autoconvert *conv;
 +    struct pz_hdr_meter meter;
  };
- 
- struct vf_format_opts {
-@@ -132,6 +136,50 @@ static inline void *get_side_data(const struct mp_image *mpi,
-     return NULL;
+
+@@ -133,4 +140,84 @@ static inline void *get_side_data(const struct mp_image *mpi,
  }
- 
+
++struct pz_worker {
++    struct mp_waiter done;
++    struct pz_job *job;
++};
++
++static void measure_slice(void *opaque)
++{
++    struct pz_worker *worker = opaque;
++    pz_measure_rows(worker->job);
++    mp_waiter_wakeup(&worker->done, 1);
++}
++
++// Share immutable input planes. All writes are private until the join, and
++// no worker retains a pointer to a picture after this call returns.
++static void measure_parallel(void *pool, struct pz_job *jobs, int count)
++{
++    struct pz_worker workers[5];
++    for (int i = 0; i < count-1; ++i) {
++        workers[i] = (struct pz_worker){.done = MP_WAITER_INITIALIZER, .job = jobs+i};
++        if (!mp_thread_pool_queue(pool, measure_slice, &workers[i]))
++            measure_slice(&workers[i]);
++    }
++    pz_measure_rows(jobs+count-1);
++    for (int i = 0; i < count-1; ++i)
++        mp_waiter_wait(&workers[i].done);
++}
++
 +// A source HDR10+ layer always wins. Never map hardware surfaces, guessed
 +// transfer characteristics, SDR/HLG bases or the non-compatible Profile 5.
 +static void measure_compatibility_frame(struct priv *priv, struct mp_image *img)
 +{
-+    if (!priv->opts->hdr10plus || priv->opts->convert ||
++    if (!priv->opts->hdr10plus || img->params.no_hdr10plus || priv->opts->convert ||
 +        img->params.transfer_orig != PL_COLOR_TRC_PQ ||
 +        img->params.primaries_orig != PL_COLOR_PRIM_BT_2020 ||
 +        img->params.sys_orig != PL_COLOR_SYSTEM_BT_2020_NC ||
@@ -220,13 +296,22 @@ index 3eebe7b..f09672d 100644
 +    int64_t start = mp_time_ns();
 +    if (start < m->cooldown)
 +        return;
++    if (!m->workers && (int64_t)img->w * img->h >= 1500000) {
++        m->workers = av_clip(av_cpu_count() - 1, 1, 6);
++        if (m->workers > 1)
++            m->context = mp_thread_pool_create(priv, 1, m->workers-1, m->workers-1);
++        if (m->context)
++            m->dispatch = measure_parallel;
++    }
 +    AVBufferRef *data = pz_measure_hdr(m, img->w, img->h, img->planes,
 +                                       img->stride, fmt == AV_PIX_FMT_P010LE, dv);
 +    if (!data)
 +        return;
 +    // Prefer stable HDR10 to alternating metadata on sustained overload.
 +    int64_t elapsed = mp_time_ns() - start;
-+    m->overruns = elapsed > 12000000 ? m->overruns + 1 : 0;
++    int64_t budget = img->nominal_fps > 0 && img->nominal_fps < 240
++        ? av_clip64(400000000.0 / img->nominal_fps, 5000000, 17000000) : 12000000;
++    m->overruns = elapsed > budget ? m->overruns + 1 : 0;
 +    if (m->overruns >= 3) {
 +        m->cooldown = INT64_MAX;
 +        av_buffer_unref(&data);
@@ -241,12 +326,43 @@ index 3eebe7b..f09672d 100644
 +
  static void vf_format_process(struct mp_filter *f)
  {
-     struct priv *priv = f->priv;
-@@ -179,6 +227,7 @@ static void vf_format_process(struct mp_filter *f)
- 
+@@ -180,4 +267,5 @@ static void vf_format_process(struct mp_filter *f)
          if (!priv->opts->dovi) {
              mp_image_params_restore_dovi_mapping(&img->params);
 +            measure_compatibility_frame(priv, img);
              // Map again to strip any DV metadata set to common fields.
              img->params.color.hdr = (struct pl_hdr_metadata){0};
-             pl_map_hdr_metadata(&img->params.color.hdr, &(struct pl_av_hdr_metadata) {
+@@ -199,5 +287,6 @@ static void vf_format_process(struct mp_filter *f)
+         }
+
+-        if (!priv->opts->hdr10plus) {
++        if (!priv->opts->hdr10plus || img->params.no_hdr10plus) {
++            img->params.no_hdr10plus = true;
+             memset(img->params.color.hdr.scene_max, 0,
+                    sizeof(img->params.color.hdr.scene_max));
+diff --git a/video/mp_image.c b/video/mp_image.c
+index 5eee406..33bc646 100644
+--- a/video/mp_image.c
++++ b/video/mp_image.c
+@@ -564,4 +564,5 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
+     dst->params.sys_orig = src->params.sys_orig;
+     dst->params.no_dovi = src->params.no_dovi;
++    dst->params.no_hdr10plus = src->params.no_hdr10plus;
+     dst->params.no_enhancement_layer = src->params.no_enhancement_layer;
+
+@@ -1143,4 +1144,5 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
+         dst->params.light = p->light;
+         dst->params.no_dovi = p->no_dovi;
++        dst->params.no_hdr10plus = p->no_hdr10plus;
+         dst->params.no_enhancement_layer = p->no_enhancement_layer;
+ #if LIBAVUTIL_VERSION_INT < AV_VERSION_INT(60, 11, 100)
+diff --git a/video/mp_image.h b/video/mp_image.h
+index f5c1562..9e01047 100644
+--- a/video/mp_image.h
++++ b/video/mp_image.h
+@@ -66,4 +66,5 @@ struct mp_image_params {
+     // Flags for f_enhancement_pair.c to not inherit flags from EL.
+     bool no_dovi;
++    bool no_hdr10plus; // keep earlier format filters (e.g. Adreno) authoritative
+     bool no_enhancement_layer;
+ };
