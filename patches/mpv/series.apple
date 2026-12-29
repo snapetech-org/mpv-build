@@ -86,3 +86,4 @@
 
 # Embedded Cocoa clients can be retired during initialization.
 0170-apple-skip-unowned-audio-tap-teardown.patch
+0250-ao-preserve-fresh-clock-on-resume.patch

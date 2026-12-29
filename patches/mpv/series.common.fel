@@ -23,3 +23,4 @@
 0244-fel-demux-publish-the-bytes-a-low-level-seek-reads.patch
 0245-player-stop-the-audio-device-listener-on-the-core-thread.patch
 0246-fel-sub-add-sub-fallback-font.patch
+0251-ao-retain-unplayed-pcm-across-reset.patch

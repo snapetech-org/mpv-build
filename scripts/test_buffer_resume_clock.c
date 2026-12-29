@@ -53,6 +53,7 @@ static void ao_wakeup(struct ao *ao) { (void)ao; }
 #define RESTART_NS MP_TIME_MS_TO_NS(60)
 static int64_t resumed_at;
 static int pauses, resumes;
+static bool callback_on_start;
 
 static bool set_pause(struct ao *ao, bool paused)
 {
@@ -63,6 +64,12 @@ static bool set_pause(struct ao *ao, bool paused)
         now_ns += RESTART_NS;
         resumed_at = now_ns;
         resumes++;
+        if (callback_on_start) {
+            struct buffer_state *p = ao->buffer_state;
+            mp_mutex_lock(&p->lock);
+            p->end_time_ns = now_ns + MP_TIME_MS_TO_NS(35);
+            mp_mutex_unlock(&p->lock);
+        }
     }
     return true;
 }
@@ -88,6 +95,17 @@ int main(void)
     assert(resumes == 1 && !state.hw_paused && !state.paused);
     // The 300 ms play out from when the device plays, not from the call.
     assert(state.end_time_ns == resumed_at + MP_TIME_MS_TO_NS(300));
+
+    // A real callback during Start supersedes the old retained delay.
+    callback_on_start = true;
+    ao_set_paused(&ao, true, false);
+    ao_set_paused(&ao, false, false);
+    assert(state.end_time_ns == resumed_at + MP_TIME_MS_TO_NS(35));
+    callback_on_start = false;
+    now_ns += MP_TIME_MS_TO_NS(100);
+    ao_set_paused(&ao, true, false);
+    ao_set_paused(&ao, false, false);
+    assert(state.end_time_ns == resumed_at);
 
     assert(!pthread_mutex_destroy(&state.lock));
     puts("PASS: a hardware resume restarts the core's audio clock when the driver returns");

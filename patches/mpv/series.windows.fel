@@ -26,3 +26,5 @@
 # Match the FEL subtitle renderer callback ABI without speculative mutation.
 0904-fel-subrandr-prefetch-callback.patch
 0181-desktop-pme-native-depth-uhd.patch
+0250-ao-preserve-fresh-clock-on-resume.patch
+0253-wasapi-acknowledge-pause-and-restart.patch

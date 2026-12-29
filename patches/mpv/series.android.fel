@@ -26,3 +26,4 @@
 0155-ao-audiotrack-run-a-passthrough-track-at-audio-priority.patch
 0156-fel-ao-audiotrack-extrapolate-a-pcm-timestamp-on-its-own-clock.patch
 0157-fel-ao-audiotrack-drop-a-stale-or-pre-flush-pcm-timestamp.patch
+0254-android-preserve-resume-callback-time.patch

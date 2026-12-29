@@ -96,3 +96,4 @@
 # a player keeps its bundled wide-coverage fonts behind a font the user picks
 # (plezy#95).
 0246-sub-add-sub-fallback-font.patch
+0251-ao-retain-unplayed-pcm-across-reset.patch

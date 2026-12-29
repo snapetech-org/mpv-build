@@ -1,0 +1,33 @@
+From: Pleazyng maintainers
+Subject: [PATCH] audiotrack: keep fresh output timestamps across playhead restart
+
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -439,17 +439,19 @@
+         if (is_hw_paused) {
+             if (paused) {
+                 ao->driver->set_pause(ao, true);
++                mp_mutex_lock(&p->lock);
+                 p->queued_time_ns = p->end_time_ns - mp_time_ns();
++                mp_mutex_unlock(&p->lock);
+             } else {
+-                // The clock restarts when the device does, which is when
+-                // set_pause returns: ao_audiotrack holds it until a
+-                // passthrough track's playhead moves again. Stamped before
+-                // the call, the clock would run ahead of audio that had not
+-                // started. Under the lock: the device plays now, so a pull
+-                // AO's worker may be reading and stamping end_time_ns too.
++                // A backend can take time to restart and can pull fresh data
++                // inside set_pause. Never overwrite a newer callback timestamp.
++                mp_mutex_lock(&p->lock);
++                int64_t before = p->end_time_ns;
++                mp_mutex_unlock(&p->lock);
+                 ao->driver->set_pause(ao, false);
+                 mp_mutex_lock(&p->lock);
+-                p->end_time_ns = p->queued_time_ns + mp_time_ns();
++                if (p->streaming && p->end_time_ns == before)
++                    p->end_time_ns = mp_time_ns() + (p->queued_time_ns > 0 ? p->queued_time_ns : 0);
+                 mp_mutex_unlock(&p->lock);
+             }
+         } else {

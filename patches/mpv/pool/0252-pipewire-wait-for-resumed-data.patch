@@ -1,0 +1,56 @@
+From: Pleazyng maintainers
+Subject: [PATCH] pipewire: resume on the first submitted audio buffer
+
+diff --git a/audio/out/ao_pipewire.c b/audio/out/ao_pipewire.c
+index 042a499..2abeb9d 100644
+--- a/audio/out/ao_pipewire.c
++++ b/audio/out/ao_pipewire.c
+@@ -34,6 +34,7 @@
+ #include <spa/param/props.h>
+ #include <spa/utils/result.h>
+ #include <math.h>
++#include <stdatomic.h>
+ 
+ #include "common/common.h"
+ #include "common/msg.h"
+@@ -67,6 +68,7 @@ enum {
+ struct priv {
+     struct pw_thread_loop *loop;
+     struct pw_stream *stream;
++    atomic_uint delivered;
+     struct pw_core *core;
+     struct spa_hook stream_listener;
+     struct spa_hook core_listener;
+@@ -208,7 +210,8 @@ static void on_process(void *userdata)
+         buf->datas[i].chunk->stride = ao->sstride;
+     }
+ 
+-    pw_stream_queue_buffer(p->stream, b);
++    if (pw_stream_queue_buffer(p->stream, b) >= 0 && samples > 0)
++        atomic_fetch_add_explicit(&p->delivered, 1, memory_order_release);
+ 
+     MP_TRACE(ao, "queued %d of %d samples\n", samples, nframes);
+ }
+@@ -701,8 +704,21 @@ static bool set_pause(struct ao *ao, bool paused)
+ {
+     struct priv *p = ao->priv;
+     pw_thread_loop_lock(p->loop);
+-    pw_stream_set_active(p->stream, !paused);
++    unsigned before = atomic_load_explicit(&p->delivered, memory_order_relaxed);
++    int err = pw_stream_set_active(p->stream, !paused);
+     pw_thread_loop_unlock(p->loop);
++    if (err < 0) {
++        ao_request_reload(ao);
++        return false;
++    }
++    if (!paused) {
++        // Activation is asynchronous. The real-time thread only updates a
++        // counter. Wait off both locks and allow a dry stream to refill.
++        int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(250);
++        while (atomic_load_explicit(&p->delivered, memory_order_acquire) == before &&
++               mp_time_ns() < deadline)
++            mp_sleep_ns(MP_TIME_MS_TO_NS(2));
++    }
+     return true;
+ }
+ 

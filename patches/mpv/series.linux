@@ -28,3 +28,5 @@
 0179-desktop-pme-prefer-rx7900-vulkan-compute.patch
 0180-desktop-pme-motion-vector-engine.patch
 0181-desktop-pme-native-depth-uhd.patch
+0250-ao-preserve-fresh-clock-on-resume.patch
+0252-pipewire-wait-for-resumed-data.patch

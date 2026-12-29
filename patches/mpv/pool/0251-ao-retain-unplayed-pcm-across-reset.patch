@@ -1,0 +1,141 @@
+From: Pleazyng maintainers
+Subject: [PATCH] ao: replay queued PCM after a reset-only device pauses
+
+Limit storage to one device buffer and 8 MiB per active output. Keep the
+original path for IEC data, hardware pull drivers and unbounded devices.
+
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+index 277b524..cb73ada 100644
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -35,7 +35,48 @@
+ #include "osdep/timer.h"
+ #include "osdep/threads.h"
+ 
++// Reset-only PCM devices discard samples already removed from the filter
++// queue. Keep one device buffer, in the original format before write() can
++// convert in place. Never splice encoded packets or cross a seek.
++struct pause_pcm {
++    unsigned char *data;
++    int capacity, stride, planes, head, valid, remaining;
++};
++
++static void pause_pcm_copy(struct pause_pcm *r, void **planes, int frames, bool save)
++{
++    int offset = save ? r->head : (r->head + r->capacity - r->remaining) % r->capacity;
++    int first = MPMIN(frames, r->capacity - offset);
++    size_t n = (size_t)first * r->stride;
++    size_t tail = (size_t)(frames - first) * r->stride;
++    for (int i = 0; i < r->planes; ++i) {
++        unsigned char *base = r->data + (size_t)i * r->capacity * r->stride;
++        unsigned char *at = base + (size_t)offset * r->stride;
++        unsigned char *src = planes[i];
++        if (save) {
++            memcpy(at, src, n);
++            if (tail) memcpy(base, src + n, tail);
++        } else {
++            memcpy(src, at, n);
++            if (tail) memcpy(src + n, base, tail);
++        }
++    }
++    if (save) {
++        r->head = (offset + frames) % r->capacity;
++        r->valid = MPMIN(r->valid + frames, r->capacity);
++    }
++}
++
++static void pause_pcm_recover(struct pause_pcm *r, double delay, int rate)
++{
++    if (isfinite(delay) && delay > 0) {
++        int queued = (int)llrint(MPMIN(delay * rate, (double)r->valid));
++        r->remaining = MPMIN(r->remaining + queued, r->valid);
++    }
++}
++
+ struct buffer_state {
++    struct pause_pcm history;
+     // Buffer and AO
+     mp_mutex lock;
+     mp_cond wakeup;
+@@ -310,6 +351,7 @@ double ao_get_delay(struct ao *ao)
+     }
+ 
+     int64_t pending = mp_async_queue_get_samples(p->queue);
++    pending += p->history.remaining;
+     if (p->pending)
+         pending += mp_aframe_get_size(p->pending);
+ 
+@@ -345,6 +387,7 @@ void ao_reset(struct ao *ao)
+     p->playing = false;
+     p->recover_pause = false;
+     p->hw_paused = false;
++    p->history.head = p->history.valid = p->history.remaining = 0;
+     p->end_time_ns = 0;
+ 
+     mp_mutex_unlock(&p->lock);
+@@ -557,6 +600,19 @@ bool init_buffer_post(struct ao *ao)
+         mp_assert(ao->driver->get_state);
+     }
+ 
++    // Avoid a copy on pull drivers, hardware pause paths other than
++    // ALSA (where support depends on the endpoint), and encoded carriers.
++    if (ao->driver->write && !ao->driver->write_frames &&
++        (!ao->driver->set_pause || !strcmp(ao->driver->name, "alsa")) &&
++        !ao->stream_silence && !ao->untimed && af_fmt_is_pcm(ao->format) &&
++        ao->device_buffer > 0 && ao->num_planes > 0 && ao->sstride > 0 &&
++        ao->device_buffer <= 8 * 1024 * 1024 / ao->sstride / ao->num_planes) {
++        p->history = (struct pause_pcm){
++            .capacity = ao->device_buffer, .planes = ao->num_planes, .stride = ao->sstride,
++            .data = talloc_size(p, (size_t)ao->device_buffer * ao->num_planes * ao->sstride),
++        };
++    }
++
+     mp_mutex_init(&p->lock);
+     mp_cond_init(&p->wakeup);
+ 
+@@ -643,6 +699,8 @@ static bool ao_play_data(struct ao *ao)
+ 
+     int samples = 0;
+     bool got_eof = false;
++    struct pause_pcm *r = &p->history;
++    bool replay = false;
+     if (ao->driver->write_frames) {
+         TA_FREEP(&p->pending);
+         samples = read_buffer(ao, NULL, 1, &got_eof, false);
+@@ -655,7 +713,15 @@ static bool ao_play_data(struct ao *ao)
+         planes = (void **)mp_aframe_get_data_rw(p->temp_buf);
+         mp_assert(planes);
+ 
+-        if (p->recover_pause) {
++        if (p->recover_pause && r->data) {
++            pause_pcm_recover(r, p->prepause_state.delay, ao->samplerate);
++            p->recover_pause = false;
++        }
++        if (r->remaining) {
++            samples = MPMIN(r->remaining, space);
++            pause_pcm_copy(r, planes, samples, false);
++            replay = true;
++        } else if (p->recover_pause) {
+             samples = MPCLAMP(p->prepause_state.delay * ao->samplerate, 0, space);
+             p->recover_pause = false;
+             mp_aframe_set_silence(p->temp_buf, 0, space);
+@@ -670,8 +736,18 @@ static bool ao_play_data(struct ao *ao)
+ 
+     if (samples) {
+         MP_STATS(ao, "start ao fill");
+-        if (!ao->driver->write(ao, planes, samples))
++        if (r->data && !replay) {
++            if (samples <= r->capacity)
++                pause_pcm_copy(r, planes, samples, true);
++            else
++                r->valid = 0;
++        }
++        if (!ao->driver->write(ao, planes, samples)) {
++            r->valid = r->remaining = 0;
+             MP_ERR(ao, "Error writing audio to device.\n");
++        } else if (replay) {
++            r->remaining -= samples;
++        }
+         MP_STATS(ao, "end ao fill");
+ 
+         if (!p->streaming) {

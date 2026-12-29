@@ -1,0 +1,28 @@
+From: Pleazyng maintainers
+Subject: [PATCH] ao: preserve fresh callbacks when resuming a pull driver
+
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -439,10 +439,20 @@
+         if (is_hw_paused) {
+             if (paused) {
+                 ao->driver->set_pause(ao, true);
++                mp_mutex_lock(&p->lock);
+                 p->queued_time_ns = p->end_time_ns - mp_time_ns();
++                mp_mutex_unlock(&p->lock);
+             } else {
+-                p->end_time_ns = p->queued_time_ns + mp_time_ns();
++                // A backend can take time to restart and can pull fresh data
++                // inside set_pause. Never overwrite a newer callback timestamp.
++                mp_mutex_lock(&p->lock);
++                int64_t before = p->end_time_ns;
++                mp_mutex_unlock(&p->lock);
+                 ao->driver->set_pause(ao, false);
++                mp_mutex_lock(&p->lock);
++                if (p->streaming && p->end_time_ns == before)
++                    p->end_time_ns = mp_time_ns() + (p->queued_time_ns > 0 ? p->queued_time_ns : 0);
++                mp_mutex_unlock(&p->lock);
+             }
+         } else {
+             if (paused)
