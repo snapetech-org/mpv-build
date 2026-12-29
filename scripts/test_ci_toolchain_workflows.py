@@ -315,19 +315,25 @@ aar_script = (ROOT / "platforms/android/lib/build-aar.sh").read_text()
 assert aar_script.index('command -v "$tool"') < aar_script.index('./gradlew')
 
 apple = job_section(PUBLISH, "build-apple")
-assert 'runs-on: xcode-27' in apple
+assert "|| 'xcode-27'" in apple, "Apple builds retain hosted fallback"
+assert "inputs.runner_pool_tag == 'private'" in apple
+assert '"group":"private-apple-builds"' in apple
+assert '"gha-{0}-{1}-build-apple"' in apple
 apple_publish = job_section(PUBLISH, "publish-apple")
-assert "runs-on: xcode-27" in apple_publish
-assert '"group":"private-apple-builds"' not in apple_publish
+assert "|| 'xcode-27'" in apple_publish, "Apple publication retains hosted fallback"
+assert "inputs.runner_pool_tag == 'private'" in apple_publish
+assert '"group":"private-apple-builds"' in apple_publish
+assert '"gha-{0}-publish-apple"' in apple_publish
 assert "needs: [plan, build-apple, build-linux-arm64, tests]" in apple_publish
 assert (
     "- name: Verify the real AVFoundation shader implementation in every slice\n"
     "        if: contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,')\n"
 ) in apple_publish
 assert "max-parallel: 6" in apple, "independent Apple platform builds must run in parallel"
-assert '"group":"private-apple-builds"' not in apple
-assert "options: [hosted]" in PUBLISH
-assert "Install Apple build tools on the hosted runner" in apple
+assert "options: [public, private]" in PUBLISH
+assert "# ng-runner-policy: hybrid-capacity-v1" in PUBLISH
+assert "apple_runner_pool:" not in PUBLISH, "native runner choice must not have a dead hosted-only override"
+assert "Install Apple build tools" in apple
 assert "        timeout-minutes: 60\n" in named_step(
     apple, "Build GPL version (${{ matrix.name }})"
 ), "each Apple source build must have a one-hour timeout"

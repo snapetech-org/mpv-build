@@ -1,12 +1,13 @@
-# ng-runner-policy: public-hosted-v1
+# ng-runner-policy: hybrid-capacity-v1
 name: Publish binaries
 
 run-name: >-
   ${{ github.event_name == 'schedule' && 'action:keep-windows-cache:pool:public' || format('action:{0}:pool:{1}', inputs.action_tag, inputs.runner_pool_tag) }}
 
-# Publish binaries after a trusted-main build dispatch. Every compatible
-# build, test, scan, package and publish job uses public GitHub-hosted runners.
-# `private` remains a hosted-only alias for old callers.
+# Publish binaries after a trusted-main build dispatch. Linux, Windows and
+# Android jobs use their compatible hosted runners. A fresh capacity-selected
+# `private` route sends only native Apple jobs to the admitted Apple JIT pool.
+# `public` keeps those jobs on GitHub-hosted xcode-27.
 #
 # Binaries are sharded per platform group. Each group builds independently,
 # uploads to its own `binaries-<group>` rolling prerelease and contributes only
@@ -35,7 +36,7 @@ on:
         type: choice
         options: [build, keep-windows-cache]
       runner_pool_tag:
-        description: Public GitHub-hosted runners for all build and release jobs
+        description: Public hosted runners or admitted private Apple JIT for native Apple jobs
         required: true
         type: choice
         options: [public, private]
@@ -46,12 +47,6 @@ on:
         type: choice
         options: [all, linux]
         default: all
-      apple_runner_pool:
-        description: Hosted xcode-27 for unsigned Apple build and publish jobs
-        required: false
-        type: choice
-        options: [hosted]
-        default: hosted
 
 # Two runs must never interleave asset uploads or commits to main, and a
 # cancelled run could leave the manifest committed without its assets.
@@ -83,7 +78,7 @@ jobs:
           inputs.runner_pool_tag != ''
         )
       ) && inputs.platform_group != 'linux'
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_pool_tag == 'private' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","private-apple","ng-shared-main-mpv-build","ng-main-run-{0}","gha-{0}-tests"]}}', github.run_id)) || 'xcode-27' }}
     timeout-minutes: 30
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
@@ -452,7 +447,7 @@ jobs:
       )
     permissions:
       contents: read
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_pool_tag == 'private' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","private-apple","ng-shared-main-mpv-build","ng-main-run-{0}","gha-{0}-{1}-build-apple"]}}', github.run_id, strategy.job-index)) || 'xcode-27' }}
     timeout-minutes: 90
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
@@ -486,7 +481,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Apple build tools on the hosted runner
+      - name: Install Apple build tools
         shell: bash
         run: |
           set -euo pipefail
@@ -608,7 +603,7 @@ jobs:
       )
     permissions:
       contents: write
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_pool_tag == 'private' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","private-apple","ng-shared-main-mpv-build","ng-main-run-{0}","gha-{0}-publish-apple"]}}', github.run_id)) || 'xcode-27' }}
     timeout-minutes: 30
     env:
       PATH: /opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
