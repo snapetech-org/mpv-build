@@ -50,6 +50,28 @@ def fixture(directory, name, text):
     return path
 
 
+def pool_patches(directory):
+    # macOS may create AppleDouble metadata sidecars on a network-mounted
+    # checkout. Their .patch suffix is not a source patch and their contents
+    # are binary, so keep them out of the text-patch sweep.
+    return sorted(
+        path for path in Path(directory).glob("*/pool/*.patch")
+        if not path.name.startswith("._")
+    )
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    patch_dir = Path(tmp) / "patches" / "fixture" / "pool"
+    patch_dir.mkdir(parents=True)
+    real_patch = patch_dir / "real.patch"
+    real_patch.write_text("diff --git a/a b/a\n", encoding="utf-8")
+    (patch_dir / "._real.patch").write_bytes(b"AppleDouble metadata\x00\xb0\xff")
+    check(
+        pool_patches(Path(tmp) / "patches") == [real_patch],
+        "AppleDouble patch sidecars must stay out of the text-patch sweep",
+    )
+    print("pool: AppleDouble metadata sidecars are ignored")
+
 # 1. A hunk ends where its header says it does. `git format-patch` puts a blank
 # line before its `-- \n<version>` signature, and the last hunk of the patch sat
 # right above it: absorbing it hands the harnesses a post-image one line longer
@@ -215,7 +237,7 @@ sys.path.insert(0, str(root / "scripts"))
 import extract  # noqa: E402
 
 HEADER = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-pool = sorted((root / "patches").glob("*/pool/*.patch"))
+pool = pool_patches(root / "patches")
 check(len(pool) > 50, f"the pool sweep must see the real patch pool, found {len(pool)} files")
 hunks = 0
 mismatched = []
