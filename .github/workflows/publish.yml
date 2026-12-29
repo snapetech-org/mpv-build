@@ -79,7 +79,9 @@ jobs:
         )
       ) && inputs.platform_group != 'linux'
     runs-on: ${{ inputs.runner_pool_tag == 'private' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","private-apple","ng-shared-main-mpv-build","ng-main-run-{0}","gha-{0}-tests"]}}', github.run_id)) || 'xcode-27' }}
-    timeout-minutes: 30
+    # This suite has many native FFmpeg regressions and can exceed 30 minutes
+    # on a cold Apple JIT runner while its individual tests continue passing.
+    timeout-minutes: 60
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
       PATH: /opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/opt/python@3.12/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin

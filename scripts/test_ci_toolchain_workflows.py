@@ -44,7 +44,7 @@ def assert_job_timeout(workflow: str, name: str, minutes: int) -> None:
 
 
 for workflow, name, minutes in (
-    (PUBLISH, "tests", 30),
+    (PUBLISH, "tests", 60),
     (PUBLISH, "plan", 15),
     (PUBLISH, "build-apple", 90),
     (PUBLISH, "publish-apple", 30),
