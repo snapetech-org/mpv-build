@@ -22,7 +22,20 @@ Execution failed for task ':generateDebugUnitTestStubRFile'.
 """
 
 
+def log_files(log_dir):
+    """Return real log files, excluding macOS AppleDouble sidecars."""
+    return [path for path in log_dir.glob("*.log") if not path.name.startswith("._")]
+
+
 class DependencyRetryTests(unittest.TestCase):
+    def test_log_files_ignore_appledouble_sidecars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory) / "logs"
+            logs.mkdir()
+            (logs / "attempt-1.log").write_text("test log\n")
+            (logs / "._attempt-1.log").write_text("AppleDouble metadata\n")
+            self.assertEqual([path.name for path in log_files(logs)], ["attempt-1.log"])
+
     def test_dependency_read_timeout_is_retryable(self):
         self.assertTrue(dependency_transport_failure(TRANSIENT))
 
@@ -82,7 +95,7 @@ class DependencyRetryTests(unittest.TestCase):
                          root / "logs", sleep=delays.append)
             self.assertEqual(status, 7)
             self.assertEqual(delays, [60, 120])
-            self.assertEqual(len(list((root / "logs").glob("*.log"))), 3)
+            self.assertEqual(len(log_files(root / "logs")), 3)
 
     def test_actual_test_failure_runs_once_and_propagates(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
@@ -92,7 +105,7 @@ class DependencyRetryTests(unittest.TestCase):
                          root / "logs", sleep=delays.append)
             self.assertEqual(status, 4)
             self.assertEqual(delays, [])
-            self.assertEqual(len(list((root / "logs").glob("*.log"))), 1)
+            self.assertEqual(len(log_files(root / "logs")), 1)
 
 
 if __name__ == "__main__":
