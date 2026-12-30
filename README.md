@@ -37,7 +37,7 @@ The [Android](docs/android.md) and [Apple](docs/apple.md) notes describe target-
 
 **[Platform builds](guides/platform-builds.md)**
 
-<a id="bundled-dolby-vision-experiments"></a><a id="licence-texts-shipped-with-every-artifact"></a><a id="license"></a><a id="license-1"></a><a id="ordered-subtitle-pcm-package-receipt"></a><a id="playback-compositor-integration"></a><a id="related-projects"></a><a id="upstream-sources"></a>
+<a id="bundled-dolby-vision-experiments"></a><a id="licence-texts-shipped-with-every-artifact"></a><a id="license-1"></a><a id="ordered-subtitle-pcm-package-receipt"></a><a id="playback-compositor-integration"></a><a id="related-projects"></a><a id="upstream-sources"></a>
 
 **[Licensing and provenance](guides/licensing-and-provenance.md)**
 
