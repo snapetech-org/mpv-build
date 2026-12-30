@@ -259,7 +259,24 @@ import keys  # noqa: E402
 
 covering = [str(path) for path in keys.GROUPS["apple"].driver_sources if path.name == merge.name]
 check(bool(covering), f"{merge.name} must be an apple driver source (a key input)")
-for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
+
+
+def workflow_sources(directory):
+    # A network-mounted macOS checkout may expose AppleDouble sidecars beside
+    # workflow files. They are metadata, not UTF-8 YAML sources.
+    return [path for path in sorted(directory.glob("*.yml")) if not path.name.startswith("._")]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    workflow_fixture = Path(tmp)
+    (workflow_fixture / "build.yml").write_text("jobs: {}\n", encoding="utf-8")
+    (workflow_fixture / "._build.yml").write_bytes(bytes.fromhex("000516070000000000000001"))
+    check(
+        [path.name for path in workflow_sources(workflow_fixture)] == ["build.yml"],
+        "workflow source scan ignores AppleDouble sidecars",
+    )
+
+for workflow in workflow_sources(root / ".github" / "workflows"):
     check(
         "create-xcframework" not in workflow.read_text(encoding="utf-8"),
         f"{workflow.name}: xcframeworks are merged by {merge.name}, not a workflow script",
