@@ -36,6 +36,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 # 2020-01-01 00:00 local time, the stamp base.swift's deterministicZip uses
@@ -51,6 +53,22 @@ def is_appledouble(path: Path) -> bool:
     return path.name.startswith("._")
 
 
+def extract_platform(archive: Path, destination: Path) -> None:
+    # Old build legs may contain both Info.plist and ._Info.plist. On NFS
+    # macOS can create the latter when unzip restores the former. Exclude
+    # metadata *before* extraction. Never overwrite a duplicate real file.
+    # Keep Info-ZIP for the relative symlinks in versioned macOS frameworks.
+    with zipfile.ZipFile(archive) as source:
+        names = source.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError(f"Repeated entry in {archive.name}")
+    patterns = ("__MACOSX/*", "*/__MACOSX/*", "._*", "*/._*")
+    matches = [pat for pat in patterns if any(fnmatchcase(name, pat) for name in names)]
+    exclude = ["-x", *matches] if matches else []
+    subprocess.run(["/usr/bin/unzip", "-q", str(archive.resolve()), *exclude, "-d", str(destination)],
+                   check=True, stdin=subprocess.DEVNULL)
+
+
 def canonicalize_info_plist(xcframework: Path) -> None:
     info = xcframework / "Info.plist"
     with info.open("rb") as handle:
@@ -63,13 +81,15 @@ def canonicalize_info_plist(xcframework: Path) -> None:
 
 
 def deterministic_zip(entry: str, zip_file: Path, cwd: Path) -> None:
-    subprocess.run(["/usr/bin/find", entry,
+    subprocess.run(["/usr/bin/find", entry, "(", "-name", "._*", "-o", "-name", "__MACOSX", ")",
+                    "-prune", "-o",
                     "-exec", "/bin/chmod", "-h", NORMALIZED_MODE, "{}", "+",
                     "-exec", "/usr/bin/touch", "-h", "-t", NORMALIZED_MTIME, "{}", "+"],
                    cwd=cwd, check=True)
     members = []
     for directory, dirnames, filenames in os.walk(cwd / entry):
         base = Path(directory)
+        dirnames[:] = [name for name in dirnames if not name.startswith("._") and name != "__MACOSX"]
         for name in [*filenames, *dirnames]:
             path = base / name
             # os.walk lists a symlink to a directory under dirnames and does not
@@ -92,7 +112,8 @@ def merge(partial_root: Path, release_dir: Path) -> None:
         if not is_appledouble(path)
     )
     for zip_path in prebuilt_zips:
-        shutil.copy2(zip_path, release_dir / zip_path.name)
+        # Do not transfer extended attributes or resource forks to the new zip.
+        shutil.copyfile(zip_path, release_dir / zip_path.name)
     print(f"Collected {len(prebuilt_zips)} per-platform prebuilt zips")
 
     grouped_zips: dict[str, list[Path]] = {}
@@ -113,7 +134,7 @@ def merge(partial_root: Path, release_dir: Path) -> None:
             for index, zip_part in enumerate(sorted(zip_parts)):
                 extract_dir = tmp_path / f"part-{index}"
                 extract_dir.mkdir()
-                subprocess.run(["/usr/bin/unzip", "-q", str(zip_part.resolve()), "-d", str(extract_dir)], check=True)
+                extract_platform(zip_part, extract_dir)
                 framework_paths.extend(sorted(path for path in extract_dir.glob("*.xcframework/**/*.framework")
                                               if path.is_dir()))
 

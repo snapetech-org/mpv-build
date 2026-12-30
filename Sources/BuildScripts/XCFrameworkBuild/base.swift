@@ -876,14 +876,17 @@ class BaseBuild {
     /// scripts/merge_xcframeworks.py zips the merged XCFrameworks the same
     /// way; keep the two in step.
     static func deterministicZip(entry: String, zipFile: URL, currentDirectoryURL: URL) throws {
+        // macOS can create AppleDouble metadata during normalization on NFS.
+        // Exclude it both when touching files and when listing zip members.
+        let payload = "/usr/bin/find \(entry) \\( -name '._*' -o -name '__MACOSX' \\) -prune -o "
         _ = try Utility.launch(
             path: "/bin/bash",
-            arguments: ["-c", "/usr/bin/find \(entry) -exec /bin/chmod -h u+rw,go-w,a+rX {} + -exec /usr/bin/touch -h -t 202001010000 {} +"],
+            arguments: ["-c", "\(payload)-exec /bin/chmod -h u+rw,go-w,a+rX {} + -exec /usr/bin/touch -h -t 202001010000 {} +"],
             currentDirectoryURL: currentDirectoryURL
         )
         _ = try Utility.launch(
             path: "/bin/bash",
-            arguments: ["-c", "set -o pipefail; /usr/bin/find \(entry) \\( -type f -o -type l \\) -print | LC_ALL=C /usr/bin/sort | /usr/bin/zip -q -X -y '\(zipFile.path)' -@"],
+            arguments: ["-c", "set -o pipefail; \(payload)\\( -type f -o -type l \\) -print | LC_ALL=C /usr/bin/sort | /usr/bin/zip -q -X -y '\(zipFile.path)' -@"],
             currentDirectoryURL: currentDirectoryURL
         )
     }
