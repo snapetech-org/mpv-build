@@ -42,10 +42,10 @@ on:
         options: [public, private]
         default: public
       platform_group:
-        description: Build and publish all stale groups or only the Linux native archives
+        description: Build all stale groups, the Apple group, or only the Linux native archives
         required: false
         type: choice
-        options: [all, linux]
+        options: [all, apple, linux]
         default: all
 
 # Two runs must never interleave asset uploads or commits to main, and a
@@ -400,6 +400,7 @@ jobs:
           # not restated here: keys.py reads them out of platforms/*/group.json.
           case "$PLATFORM_GROUP" in
             all) groups="$(python3 scripts/keys.py groups)" ;;
+            apple) groups=apple ;;
             linux) groups=linux ;;
             *) exit 1 ;;
           esac
@@ -618,7 +619,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          # The Apple-only private route commits its verified manifest here,
+          # avoiding a separate hosted manifest job.
+          persist-credentials: ${{ inputs.platform_group == 'apple' }}
 
       - name: Download platform builds
         uses: actions/download-artifact@v4
@@ -665,6 +668,7 @@ jobs:
         run: python3 scripts/keys.py publish-assets --platform-group apple
 
       - name: Upload manifest for the commit job
+        if: inputs.platform_group != 'apple'
         uses: actions/upload-artifact@v4
         with:
           name: manifest-apple
@@ -672,6 +676,21 @@ jobs:
             ./artifacts.json
             ./Package.swift
           if-no-files-found: error
+
+      - name: Commit the Apple-only manifest from the private runner
+        if: inputs.platform_group == 'apple' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- Package.swift artifacts.json; then
+            echo "Apple-only manifest is unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Package.swift artifacts.json
+          git commit -m "chore: binaries for $(git rev-parse --short HEAD) [skip binaries]"
+          git push origin HEAD:main
 
   build-android:
     name: Build android
@@ -1236,6 +1255,7 @@ jobs:
         )
       ) &&
       (
+        inputs.platform_group != 'apple' &&
         always() && !cancelled() && needs.plan.outputs.stale_groups != '' &&
         (
           (inputs.platform_group != 'linux' && needs.tests.result == 'success') ||
@@ -1368,6 +1388,7 @@ jobs:
         )
       ) &&
       (
+        inputs.platform_group != 'apple' &&
         always() && !cancelled() && needs.plan.outputs.stale_groups != '' &&
         (
           (inputs.platform_group != 'linux' && needs.tests.result == 'success') ||

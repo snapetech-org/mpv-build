@@ -429,6 +429,8 @@ for name in ("publish-apple", "publish", "manifest"):
 # the unrelated macOS suite is skipped. The all-group path still requires it.
 plan = job_section(PUBLISH, "plan")
 assert "linux) groups=linux" in plan
+assert "apple) groups=apple" in plan
+assert "options: [all, apple, linux]" in PUBLISH
 linux_tests = job_section(PUBLISH, "linux-tests")
 assert "inputs.platform_group == 'linux'" in linux_tests
 assert "bash platforms/linux/test.sh" in linux_tests
@@ -440,6 +442,18 @@ for name in ("publish", "manifest"):
     assert dependencies and "linux-tests" in [part.strip() for part in dependencies[1].split(",")], name
     assert "(inputs.platform_group == 'linux' && needs.linux-tests.result == 'success')" in header
     assert "(inputs.platform_group != 'linux' && needs.tests.result == 'success')" in header
+
+apple_publish = job_section(PUBLISH, "publish-apple")
+assert "persist-credentials: ${{ inputs.platform_group == 'apple' }}" in apple_publish
+assert "inputs.platform_group != 'apple'" in apple_publish
+assert "Commit the Apple-only manifest from the private runner" in apple_publish
+assert "inputs.platform_group == 'apple' && github.ref == 'refs/heads/main'" in apple_publish
+assert "git push origin HEAD:main" in apple_publish
+for name in ("publish", "manifest"):
+    header = job_section(PUBLISH, name).split("    steps:", 1)[0]
+    assert "inputs.platform_group != 'apple'" in header, (
+        f"Apple-only publication must not start hosted {name} jobs"
+    )
 
 # GitHub validates reusable workflow permissions before evaluating job ifs.
 # A skipped legacy caller must still allow the callee's artifact read scope.
