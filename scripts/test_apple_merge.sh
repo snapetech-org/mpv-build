@@ -100,6 +100,12 @@ with tempfile.TemporaryDirectory() as tmp:
         sh("/usr/bin/zip", "-qry", str(out / "Probe.xcframework.zip"), "Probe.xcframework", cwd=work)
         (out / f"Probe-all-0123456789ab-leg{index}.zip").write_bytes(f"prebuilt {leg}\n".encode())
 
+    # NFS-backed macOS workspaces can expose resource-fork sidecars beside
+    # real archives. They are not framework inputs or release payloads.
+    apple_partials = partials / "apple-macos"
+    (apple_partials / "._Probe.xcframework.zip").write_bytes(b"AppleDouble metadata\n")
+    (apple_partials / "._Probe-all-0123456789ab-leg0.zip").write_bytes(b"AppleDouble metadata\n")
+
     runs = []
     for name, tz, umask in (("first", "UTC", 0o022), ("second", "Pacific/Auckland", 0o077)):
         work = tmp / name
@@ -123,6 +129,10 @@ with tempfile.TemporaryDirectory() as tmp:
     merged = first / "Probe.xcframework.zip"
     check(merged.is_file(), "the merge writes Probe.xcframework.zip")
     produced = sorted(path.name for path in first.glob("*.zip"))
+    check(
+        not any(name.startswith("._") for name in produced),
+        f"AppleDouble sidecars are not release zips: {produced}",
+    )
     check(
         produced == sorted(path.name for path in second.glob("*.zip")),
         f"both merges write the same zips: {produced}",
@@ -200,6 +210,20 @@ print(f"the merge is keyed through {', '.join(covering) or 'nothing'}; no workfl
 # The merged zips and the driver's per-platform zips are one recipe in two
 # languages; the normalized stamp and mode must not drift apart.
 import merge_xcframeworks  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    zip_root = Path(tmp) / "Probe.xcframework"
+    zip_root.mkdir()
+    (zip_root / "Probe").write_bytes(b"real framework payload\n")
+    (zip_root / "._Probe").write_bytes(b"AppleDouble metadata\n")
+    output = Path(tmp) / "Probe.zip"
+    merge_xcframeworks.deterministic_zip(zip_root.name, output, Path(tmp))
+    with zipfile.ZipFile(output) as archive:
+        members = archive.namelist()
+    check(
+        members == ["Probe.xcframework/Probe"],
+        f"deterministic zips omit AppleDouble sidecars: {members}",
+    )
 
 swift_zip = (root / "Sources/BuildScripts/XCFrameworkBuild/base.swift").read_text(encoding="utf-8")
 swift_zip = swift_zip[swift_zip.index("static func deterministicZip("):]

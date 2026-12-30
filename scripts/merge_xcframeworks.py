@@ -46,6 +46,11 @@ NORMALIZED_MTIME = "202001010000"
 NORMALIZED_MODE = "u+rw,go-w,a+rX"
 
 
+def is_appledouble(path: Path) -> bool:
+    """Return whether a network-volume AppleDouble sidecar is not a payload."""
+    return path.name.startswith("._")
+
+
 def canonicalize_info_plist(xcframework: Path) -> None:
     info = xcframework / "Info.plist"
     with info.open("rb") as handle:
@@ -69,7 +74,7 @@ def deterministic_zip(entry: str, zip_file: Path, cwd: Path) -> None:
             path = base / name
             # os.walk lists a symlink to a directory under dirnames and does not
             # descend into it; plain directories are not zip members.
-            if path.is_symlink() or path.is_file():
+            if not is_appledouble(path) and (path.is_symlink() or path.is_file()):
                 members.append(os.fsencode(path.relative_to(cwd)))
     members.sort()
     subprocess.run(["/usr/bin/zip", "-q", "-X", "-y", str(zip_file.resolve()), "-@"],
@@ -82,13 +87,18 @@ def merge(partial_root: Path, release_dir: Path) -> None:
         shutil.rmtree(release_dir)
     xcframework_dir.mkdir(parents=True)
 
-    prebuilt_zips = sorted(partial_root.glob("*/*-all-*.zip"))
+    prebuilt_zips = sorted(
+        path for path in partial_root.glob("*/*-all-*.zip")
+        if not is_appledouble(path)
+    )
     for zip_path in prebuilt_zips:
         shutil.copy2(zip_path, release_dir / zip_path.name)
     print(f"Collected {len(prebuilt_zips)} per-platform prebuilt zips")
 
     grouped_zips: dict[str, list[Path]] = {}
-    for zip_path in partial_root.glob("*/*.xcframework.zip"):
+    for zip_path in sorted(partial_root.glob("*/*.xcframework.zip")):
+        if is_appledouble(zip_path):
+            continue
         grouped_zips.setdefault(zip_path.name, []).append(zip_path)
     if not grouped_zips:
         raise SystemExit("No platform XCFramework artifacts found")
