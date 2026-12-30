@@ -341,7 +341,11 @@ assert (
     "          (inputs.platform_group == 'apple' && contains(format(',{0},', needs.tests.outputs.stale_apple), ',libmpv,')) ||\n"
     "          (inputs.platform_group != 'apple' && contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,'))\n"
 ) in apple_publish
-assert "max-parallel: 6" in apple, "independent Apple platform builds must run in parallel"
+assert "max-parallel: ${{ inputs.runner_pool_tag == 'private' && 2 || 6 }}" in apple
+assert "fail-fast: false" in apple
+concurrency = PUBLISH.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+assert "(github.event_name == 'schedule' || inputs.action_tag == 'keep-windows-cache') && '-cache-maintenance'" in concurrency
+assert "cancel-in-progress: false" in concurrency
 assert "options: [public, private]" in PUBLISH
 assert "# ng-runner-policy: hybrid-capacity-v1" in PUBLISH
 assert "apple_runner_pool:" not in PUBLISH, "native runner choice must not have a dead hosted-only override"
@@ -457,6 +461,9 @@ assert "inputs.platform_group == 'apple' && github.ref == 'refs/heads/main'" in 
 assert "git push origin HEAD:main" in apple_publish
 apple_build = job_section(PUBLISH, "build-apple")
 assert "needs: [plan, tests]" in apple_build
+apple_gate = apple_build.split("    permissions:", 1)[0]
+assert "!cancelled() && needs.tests.result == 'success' &&" in apple_gate
+assert "inputs.platform_group != 'apple' && needs.plan.result == 'success' &&" in apple_gate
 assert "inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple != ''" in apple_build
 assert "needs.tests.outputs.stale_apple || needs.plan.outputs.stale_apple" in apple_build
 for name in ("publish", "manifest"):
