@@ -51,7 +51,9 @@ on:
 # Two runs must never interleave asset uploads or commits to main, and a
 # cancelled run could leave the manifest committed without its assets.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-cache-maintenance' || '' }}
+  # A manual keepalive must share the scheduled cache lane so it cannot
+  # displace a pending publication.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || inputs.action_tag == 'keep-windows-cache') && '-cache-maintenance' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -464,10 +466,10 @@ jobs:
         )
       ) &&
       (
-        always() &&
+        !cancelled() && needs.tests.result == 'success' &&
         (
           (inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple != '') ||
-          (inputs.platform_group != 'apple' && contains(needs.plan.outputs.stale_groups, ',apple,'))
+          (inputs.platform_group != 'apple' && needs.plan.result == 'success' && contains(needs.plan.outputs.stale_groups, ',apple,'))
         )
       )
     permissions:
@@ -480,7 +482,8 @@ jobs:
       RUSTUP_AUTO_INSTALL: '0'
     strategy:
       fail-fast: false
-      max-parallel: 6
+      # Bound private native builds independently of the hosted matrix.
+      max-parallel: ${{ inputs.runner_pool_tag == 'private' && 2 || 6 }}
       matrix:
         include:
           - name: macos
