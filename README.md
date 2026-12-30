@@ -1,5 +1,20 @@
 # mpv-build
 
+<p align="center">
+  <a href="https://github.com/snapetech-org/mpv-build/actions/workflows/publish.yml"><img src="https://github.com/snapetech-org/mpv-build/actions/workflows/publish.yml/badge.svg" alt="Binary publication status"></a>
+  <a href="https://github.com/snapetech-org/mpv-build/releases"><img src="https://img.shields.io/github/v/release/snapetech-org/mpv-build?sort=date&amp;include_prereleases&amp;label=preview&amp;color=007ec6" alt="Latest prerelease"></a>
+  <a href="#choose-an-output"><img src="https://img.shields.io/badge/libmpv-builds-007ec6?logo=github&amp;logoColor=white" alt="libmpv builds"></a>
+  <br>
+  <a href="Package.swift"><img src="https://img.shields.io/badge/Apple-SwiftPM-586dad?logo=apple&amp;logoColor=white" alt="Apple SwiftPM"></a>
+  <a href="guides/platform-builds.md#android"><img src="https://img.shields.io/badge/Android-AAR-248357?logo=android&amp;logoColor=white" alt="Android AAR"></a>
+  <a href="platforms/"><img src="https://img.shields.io/badge/Linux-prefix-32699b?logo=linux&amp;logoColor=white" alt="Linux prefix"></a>
+  <a href="#choose-an-output"><img src="https://img.shields.io/badge/Windows-MinGW-0078D4" alt="Windows MinGW"></a>
+  <br>
+  <a href="https://github.com/snapetech/mpv-build"><img src="https://img.shields.io/badge/base-mpv--build-873aac" alt="base mpv-build"></a>
+  <a href="guides/licensing-and-provenance.md#license-1"><img src="https://img.shields.io/badge/license-GPL--3.0-de5a32" alt="license GPL-3.0"></a>
+  <a href="https://github.com/snapetech-org/mpv-build/issues"><img src="https://img.shields.io/badge/support-issues-5865F2?logo=github&amp;logoColor=white" alt="support issues"></a>
+</p>
+
 The Pleazyng build of libmpv brings the player, FFmpeg and platform patches together for application developers. Use this repository to pin an engine revision, produce libraries or investigate a playback regression.
 
 [Use a package](guides/packages-and-dependencies.md#installation) · [Build from source](guides/platform-builds.md#how-to-build) · [Review patches](guides/packages-and-dependencies.md#patches) · [Debug symbols](guides/packages-and-dependencies.md#debug-symbols) · [Licensing](guides/licensing-and-provenance.md#license-1) · [All guides](guides/README.md)
