@@ -337,7 +337,9 @@ assert '"gha-{0}-publish-apple"' in apple_publish
 assert "needs: [plan, build-apple, build-linux-arm64, tests]" in apple_publish
 assert (
     "- name: Verify the real AVFoundation shader implementation in every slice\n"
-    "        if: contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,')\n"
+    "        if: >-\n"
+    "          (inputs.platform_group == 'apple' && contains(format(',{0},', needs.tests.outputs.stale_apple), ',libmpv,')) ||\n"
+    "          (inputs.platform_group != 'apple' && contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,'))\n"
 ) in apple_publish
 assert "max-parallel: 6" in apple, "independent Apple platform builds must run in parallel"
 assert "options: [public, private]" in PUBLISH
@@ -431,6 +433,10 @@ plan = job_section(PUBLISH, "plan")
 assert "linux) groups=linux" in plan
 assert "apple) groups=apple" in plan
 assert "options: [all, apple, linux]" in PUBLISH
+assert "inputs.platform_group != 'apple'" in plan.split("    steps:", 1)[0]
+apple_test_job = job_section(PUBLISH, "tests")
+assert "stale_apple: ${{ steps.apple-stale.outputs.stale_apple }}" in apple_test_job
+assert "Plan Apple-only private publication" in apple_test_job
 linux_tests = job_section(PUBLISH, "linux-tests")
 assert "inputs.platform_group == 'linux'" in linux_tests
 assert "bash platforms/linux/test.sh" in linux_tests
@@ -449,6 +455,10 @@ assert "inputs.platform_group != 'apple'" in apple_publish
 assert "Commit the Apple-only manifest from the private runner" in apple_publish
 assert "inputs.platform_group == 'apple' && github.ref == 'refs/heads/main'" in apple_publish
 assert "git push origin HEAD:main" in apple_publish
+apple_build = job_section(PUBLISH, "build-apple")
+assert "needs: [plan, tests]" in apple_build
+assert "inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple != ''" in apple_build
+assert "needs.tests.outputs.stale_apple || needs.plan.outputs.stale_apple" in apple_build
 for name in ("publish", "manifest"):
     header = job_section(PUBLISH, name).split("    steps:", 1)[0]
     assert "inputs.platform_group != 'apple'" in header, (

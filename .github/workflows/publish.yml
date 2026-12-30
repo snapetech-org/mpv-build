@@ -62,6 +62,8 @@ jobs:
     name: Patch regression tests
     permissions:
       contents: read
+    outputs:
+      stale_apple: ${{ steps.apple-stale.outputs.stale_apple }}
     # The harnesses need only bash, python3 and cc (plus libass's host
     # dependencies for one of them, and Xcode for the apple merge test), but
     # not a Linux cc:
@@ -321,6 +323,18 @@ jobs:
       - name: Test apple XCFramework merge reproducibility
         run: ./scripts/test_apple_merge.sh
 
+      - name: Plan Apple-only private publication
+        id: apple-stale
+        if: inputs.platform_group == 'apple'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stale="$(python3 scripts/keys.py stale --platform-group apple | paste -sd, -)"
+          echo "stale_apple=${stale}" >> "$GITHUB_OUTPUT"
+          if [ -z "${stale}" ]; then
+            python3 scripts/keys.py verify --platform-group apple
+          fi
+
   linux-tests:
     name: Linux publication regression tests
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action_tag == 'build' && inputs.platform_group == 'linux' && inputs.runner_pool_tag != ''
@@ -357,6 +371,7 @@ jobs:
           inputs.runner_pool_tag != ''
         )
       ) &&
+      inputs.platform_group != 'apple' &&
       (
         true
       )
@@ -437,7 +452,7 @@ jobs:
 
   build-apple:
     name: Build apple ${{ matrix.name }}
-    needs: plan
+    needs: [plan, tests]
     if: >-
       github.event_name != 'schedule' &&
       (
@@ -449,7 +464,11 @@ jobs:
         )
       ) &&
       (
-        contains(needs.plan.outputs.stale_groups, ',apple,')
+        always() &&
+        (
+          (inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple != '') ||
+          (inputs.platform_group != 'apple' && contains(needs.plan.outputs.stale_groups, ',apple,'))
+        )
       )
     permissions:
       contents: read
@@ -542,10 +561,10 @@ jobs:
       - name: Build GPL version (${{ matrix.name }})
         timeout-minutes: 60
         run: |
-          make build use-prebuilt libs=${{ needs.plan.outputs.stale_apple }} platform=${{ matrix.platforms }}
+          make build use-prebuilt libs=${{ inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple || needs.plan.outputs.stale_apple }} platform=${{ matrix.platforms }}
 
       - name: Require Plezy ordered PCM ABI (${{ matrix.platform_type }})
-        if: contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,')
+        if: contains(format(',{0},', inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple || needs.plan.outputs.stale_apple), ',libmpv,')
         shell: bash
         run: |
           set -euo pipefail
@@ -566,7 +585,7 @@ jobs:
       # needs; a libmpv restored from its published zips was checked when it
       # was built. stale_apple has no delimiters, so add them for an exact test.
       - name: Check spatial slices and combined archive links (${{ matrix.platform_type }})
-        if: contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,')
+        if: contains(format(',{0},', inputs.platform_group == 'apple' && needs.tests.outputs.stale_apple || needs.plan.outputs.stale_apple), ',libmpv,')
         shell: bash
         run: |
           mpv_version="$(python3 -c 'import json; print(json.load(open("versions.json"))["components"]["mpv"]["version"])')"
@@ -633,7 +652,9 @@ jobs:
         run: python3 scripts/merge_xcframeworks.py dist/partials dist/release
 
       - name: Verify the real AVFoundation shader implementation in every slice
-        if: contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,')
+        if: >-
+          (inputs.platform_group == 'apple' && contains(format(',{0},', needs.tests.outputs.stale_apple), ',libmpv,')) ||
+          (inputs.platform_group != 'apple' && contains(format(',{0},', needs.plan.outputs.stale_apple), ',libmpv,'))
         run: python3 scripts/verify_avf_shaders.py dist/release/Libmpv.xcframework.zip
 
       - name: Check the merged XCFrameworks for a build date
