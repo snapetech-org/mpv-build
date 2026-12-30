@@ -432,11 +432,33 @@ class BaseBuild {
         BaseBuild.platforms
     }
 
+    // Meson parses every *.wrap, including binary AppleDouble metadata
+    // on NFS. Limit cleanup to regular sidecars in this build's source.
+    static func removeWrapSidecars(in source: URL) throws {
+        let directory = source.appendingPathComponent("subprojects")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: directory.path) else { return }
+        let folder = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard folder.isDirectory == true, folder.isSymbolicLink != true else { return }
+        for name in try fm.contentsOfDirectory(atPath: directory.path)
+            where name.hasPrefix("._") && name.hasSuffix(".wrap") {
+            let file = directory.appendingPathComponent(name)
+            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true else { continue }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { handle.closeFile() }
+            if handle.readData(ofLength: 4) == Data([0x00, 0x05, 0x16, 0x07]) {
+                try fm.removeItem(at: file)
+            }
+        }
+    }
+
     func build(platform: PlatformType, arch: ArchType) throws {
         let buildURL = scratch(platform: platform, arch: arch)
         try? FileManager.default.createDirectory(at: buildURL, withIntermediateDirectories: true, attributes: nil)
         let environ = environment(platform: platform, arch: arch)
         if FileManager.default.fileExists(atPath: (directoryURL + "meson.build").path) {
+            try Self.removeWrapSidecars(in: directoryURL)
             let crossFile = createMesonCrossFile(platform: platform, arch: arch)
             let meson = Utility.shell("which meson", isOutput: true)!
             try Utility.launch(path: meson, arguments: ["setup", buildURL.path, "--cross-file=\(crossFile.path)"] + arguments(platform: platform, arch: arch), currentDirectoryURL: directoryURL, environment: environ)

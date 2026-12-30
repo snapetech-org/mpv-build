@@ -21,10 +21,29 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Run the driver's naming rule even on case-insensitive build hosts.
 if command -v swift >/dev/null; then
     {
+        echo 'import Foundation'
         echo 'enum Driver {'
+        sed -n '/^    static func removeWrapSidecars(in /,/^    }$/p' "$root/Sources/BuildScripts/XCFrameworkBuild/base.swift"
         sed -n '/^    static func libraryName(for /,/^    }$/p' "$root/Sources/BuildScripts/XCFrameworkBuild/base.swift"
         echo '}'
         cat <<'SWIFT'
+let fm = FileManager.default
+let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+let dir = root.appendingPathComponent("subprojects")
+try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: root) }
+let wrap = dir.appendingPathComponent("dependency.wrap")
+let metadata = dir.appendingPathComponent("._dependency.wrap")
+let other = dir.appendingPathComponent("._other.wrap")
+let valid = Data("[wrap-file]\ndirectory = dependency\n".utf8)
+let binary = Data([0, 5, 22, 7, 176])
+try valid.write(to: wrap)
+try valid.write(to: other)
+try binary.write(to: metadata)
+try Driver.removeWrapSidecars(in: root)
+precondition(!fm.fileExists(atPath: metadata.path))
+precondition(fm.contents(atPath: wrap.path) == valid)
+precondition(fm.contents(atPath: other.path) == valid)
 for (framework, installed) in [("Libass", "libass"), ("Libavcodec", "libavcodec"),
                                 ("Libmpv", "libmpv"), ("libssl", "libssl"), ("Foo", "libFoo")] {
     precondition(Driver.libraryName(for: framework) == installed)
