@@ -435,21 +435,30 @@ class BaseBuild {
     // Meson parses every *.wrap, including binary AppleDouble metadata
     // on NFS. Limit cleanup to regular sidecars in this build's source.
     static func removeWrapSidecars(in source: URL) throws {
-        let directory = source.appendingPathComponent("subprojects")
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: directory.path) else { return }
-        let folder = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard folder.isDirectory == true, folder.isSymbolicLink != true else { return }
-        for name in try fm.contentsOfDirectory(atPath: directory.path)
-            where name.hasPrefix("._") && name.hasSuffix(".wrap") {
-            let file = directory.appendingPathComponent(name)
-            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard info.isRegularFile == true, info.isSymbolicLink != true else { continue }
-            let handle = try FileHandle(forReadingFrom: file)
-            defer { handle.closeFile() }
-            if handle.readData(ofLength: 4) == Data([0x00, 0x05, 0x16, 0x07]) {
-                try fm.removeItem(at: file)
-            }
+        // Foundation can hide ._ entries on macOS. Inspect the directory
+        // through Python, matching the filesystem view used by Meson.
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        task.arguments = ["python3", "-c", """
+        import os, sys
+        from pathlib import Path
+        directory = Path(sys.argv[1]) / "subprojects"
+        if directory.is_dir() and not directory.is_symlink():
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("._") and entry.name.endswith(".wrap")):
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    with open(entry.path, "rb") as stream:
+                        magic = stream.read(4)
+                    if magic == bytes.fromhex("00051607"):
+                        os.unlink(entry.path)
+        """, source.path]
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else {
+            throw NSError(domain: "Meson wrap cleanup failed", code: Int(task.terminationStatus))
         }
     }
 
