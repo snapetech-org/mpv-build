@@ -569,6 +569,13 @@ class BaseBuild {
         try Utility.launch(path: "/usr/bin/xcodebuild", arguments: arguments)
     }
 
+    // Undo frameworkNames() only for installed files. NFS distinguishes
+    // Libavcodec.framework from libavcodec.a and include/libavcodec.
+    static func libraryName(for framework: String) -> String {
+        if framework.hasPrefix("Lib") { return "lib" + framework.dropFirst(3) }
+        return framework.hasPrefix("lib") ? framework : "lib" + framework
+    }
+
     func createFramework(framework: String, platform: PlatformType) throws -> String? {
         let platformDir = URL.currentDirectory + [library.rawValue, platform.rawValue]
         if !FileManager.default.fileExists(atPath: platformDir.path) {
@@ -590,13 +597,15 @@ class BaseBuild {
             if !FileManager.default.fileExists(atPath: prefix.path) {
                 return nil
             }
-            let libname = framework.hasPrefix("lib") || framework.hasPrefix("Lib") ? framework : "lib" + framework
-            var libPath = prefix + ["lib", "\(libname).a"]
-            if !FileManager.default.fileExists(atPath: libPath.path) {
-                libPath = prefix + ["lib", "\(libname).dylib"]
+            let name = Self.libraryName(for: framework)
+            let archive = prefix + ["lib", "\(name).a"]
+            let dynamic = prefix + ["lib", "\(name).dylib"]
+            let libPath = FileManager.default.fileExists(atPath: archive.path) ? archive : dynamic
+            guard FileManager.default.fileExists(atPath: libPath.path) else {
+                throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: archive.path])
             }
             arguments.append(libPath.path)
-            var headerURL: URL = prefix + "include" + framework
+            var headerURL = prefix + "include" + name
             if !FileManager.default.fileExists(atPath: headerURL.path) {
                 headerURL = prefix + "include"
             }

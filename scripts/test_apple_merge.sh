@@ -18,6 +18,21 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Run the driver's naming rule even on case-insensitive build hosts.
+if command -v swift >/dev/null; then
+    {
+        echo 'enum Driver {'
+        sed -n '/^    static func libraryName(for /,/^    }$/p' "$root/Sources/BuildScripts/XCFrameworkBuild/base.swift"
+        echo '}'
+        cat <<'SWIFT'
+for (framework, installed) in [("Libass", "libass"), ("Libavcodec", "libavcodec"),
+                                ("Libmpv", "libmpv"), ("libssl", "libssl"), ("Foo", "libFoo")] {
+    precondition(Driver.libraryName(for: framework) == installed)
+}
+SWIFT
+    } | swift -
+fi
+
 # Exercise the same unzip path on non-Xcode hosts, including a collision
 # with a sidecar created by the destination filesystem during extraction.
 python3 -B - "$root" <<'PY'
