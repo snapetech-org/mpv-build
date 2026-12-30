@@ -41,6 +41,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -219,6 +220,7 @@ jobs:
       pull-requests: write
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - repository: "libass/libass"
@@ -251,6 +253,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

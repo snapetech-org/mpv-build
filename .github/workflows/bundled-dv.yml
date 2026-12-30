@@ -15,12 +15,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: bundled-dv-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
+  group: check-bundled-dv-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   plan:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     outputs:
       android: ${{ steps.keys.outputs.android }}

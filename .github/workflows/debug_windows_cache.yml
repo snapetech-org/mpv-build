@@ -54,6 +54,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - name: Restore newest build state cache

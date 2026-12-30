@@ -67,6 +67,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -268,6 +269,7 @@ jobs:
     # regenerated and committed.
     permissions:
       contents: read
+    timeout-minutes: 180
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
@@ -299,6 +301,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     outputs:
       natives: ${{ steps.stale.outputs.natives }}
@@ -351,6 +354,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: macos-26
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
@@ -411,6 +415,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: macos-26
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.
@@ -498,6 +503,7 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         arch: ${{ fromJSON(inputs.windows_arch == 'aarch64' && '["aarch64"]' || inputs.windows_arch == 'x86_64' && '["x86_64"]' || '["x86_64","aarch64"]') }}
     steps:
@@ -943,6 +949,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - arch: x86_64

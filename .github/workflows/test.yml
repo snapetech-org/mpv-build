@@ -35,6 +35,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 180
     runs-on: macos-26
     env:
       # Keep small Python and Rust caches on local APFS for reliable metadata access.

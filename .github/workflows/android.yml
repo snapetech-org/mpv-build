@@ -55,6 +55,7 @@ jobs:
     # dependency graph is expensive enough that four runners beat one.
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         # arch is the driver's spelling (loadarch.sh), abi the group.json
         # variant the tarball and the manifest are named by.
